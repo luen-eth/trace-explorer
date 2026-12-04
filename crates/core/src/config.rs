@@ -11,6 +11,8 @@ pub struct Config {
     pub rpc_ws_url: Option<String>,
     pub chain_label: String,
     pub start_block: Option<u64>,
+    /// `START_BLOCK=head-N`: resolve the start against the node head.
+    pub start_from_head: Option<u64>,
     /// Stop indexing after this block. `None` follows the node head.
     pub end_block: Option<u64>,
     pub poll_interval: Duration,
@@ -60,12 +62,20 @@ impl Config {
             .unwrap_or_else(|| "postgres://explorer:explorer@postgres:5432/explorer".to_string());
         let rpc_http_url =
             env("RPC_HTTP_URL").unwrap_or_else(|| "http://127.0.0.1:7545".to_string());
-        let start_block = match env("START_BLOCK") {
-            None => None,
-            Some(v) if v.eq_ignore_ascii_case("genesis") => Some(0),
-            Some(v) => Some(
-                v.parse::<u64>()
-                    .with_context(|| format!("START_BLOCK must be a block number or 'genesis', got {v:?}"))?,
+        let (start_block, start_from_head) = match env("START_BLOCK") {
+            None => (None, None),
+            Some(v) if v.eq_ignore_ascii_case("genesis") => (Some(0), None),
+            Some(v) if v.starts_with("head-") => {
+                let offset = v[5..].parse::<u64>().with_context(|| {
+                    format!("START_BLOCK must be a block number, 'genesis' or 'head-N', got {v:?}")
+                })?;
+                (None, Some(offset))
+            }
+            Some(v) => (
+                Some(v.parse::<u64>().with_context(|| {
+                    format!("START_BLOCK must be a block number, 'genesis' or 'head-N', got {v:?}")
+                })?),
+                None,
             ),
         };
         let end_block = match env("END_BLOCK") {
@@ -81,6 +91,7 @@ impl Config {
             rpc_ws_url: env("RPC_WS_URL"),
             chain_label: env_or("CHAIN_LABEL", "local-ganache"),
             start_block,
+            start_from_head,
             end_block,
             poll_interval: env_ms("POLL_INTERVAL_MS", 1_000)?,
             fetch_concurrency: env_u64("FETCH_CONCURRENCY", 8)? as usize,

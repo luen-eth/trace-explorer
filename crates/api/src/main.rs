@@ -444,10 +444,75 @@ async fn token_detail(
 ) -> ApiResult<Json<Value>> {
     let a = parse_address(&address)
         .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
-    let mut value = read::tokens::token_detail(&s.pool, s.instance_id, &a)
+    let mut value = match read::tokens::token_detail(&s.pool, s.instance_id, &a)
         .await
         .map_err(internal)?
-        .ok_or_else(|| ApiError::not_found("token"))?;
+    {
+        Some(v) => v,
+        None => {
+            // The indexer detects tokens for contract creations; a token seen
+            // only in transfer logs is detected here, on demand, once.
+            let head = explorer_core::db::chain::active_instance(&s.pool).await
+                .ok()
+                .flatten()
+                .and_then(|i| i.head_number)
+                .unwrap_or(0) as u64;
+            let code = s
+                .rpc
+                .call(
+                    "eth_getCode",
+                    serde_json::json!([format!("0x{}", explorer_core::util::hex::encode(a.as_slice())),
+                                       "latest"]),
+                )
+                .await
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .map(|s| s.trim_start_matches("0x").to_string())
+                .unwrap_or_default();
+            if code.is_empty() || code == "0x" {
+                return Err(ApiError::not_found("token (no code at this address)"));
+            }
+            let info = explorer_core::tokens::detect(&s.rpc, &a, head, code.len()).await;
+            if info.standard == explorer_core::decode::Standard::Unknown
+                && info.name.is_none()
+                && info.symbol.is_none()
+            {
+                return Err(ApiError::not_found("token (no token metadata on chain)"));
+            }
+            sqlx::query(
+                "INSERT INTO token_contracts
+                 (instance_id, address, standard, name, symbol, decimals, total_supply,
+                  metadata_state, detection, detection_block, decimals_source, confidence,
+                  first_seen_block)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                 ON CONFLICT (instance_id, address, standard) DO UPDATE SET
+                   name = EXCLUDED.name, symbol = EXCLUDED.symbol, decimals = EXCLUDED.decimals,
+                   total_supply = EXCLUDED.total_supply, metadata_state = EXCLUDED.metadata_state,
+                   detection = EXCLUDED.detection, detection_block = EXCLUDED.detection_block,
+                   decimals_source = EXCLUDED.decimals_source, confidence = EXCLUDED.confidence",
+            )
+            .bind(s.instance_id)
+            .bind(a.as_slice())
+            .bind(info.standard.as_str())
+            .bind(&info.name)
+            .bind(&info.symbol)
+            .bind(info.decimals.map(|d| d as i32))
+            .bind(info.total_supply.map(explorer_core::util::u256_to_dec))
+            .bind(&info.metadata_state)
+            .bind(&info.detection)
+            .bind(head as i64)
+            .bind(&info.decimals_source)
+            .bind(&info.confidence)
+            .bind(head as i64)
+            .execute(&s.pool)
+            .await
+            .map_err(|e| internal(anyhow::anyhow!(e)))?;
+            read::tokens::token_detail(&s.pool, s.instance_id, &a)
+                .await
+                .map_err(internal)?
+                .ok_or_else(|| ApiError::not_found("token"))?
+        }
+    };
     // An on-chain balanceOf read is offered next to the derived balances and
     // labelled separately.
     if let Some(holder) = q.get("holder").and_then(|h| parse_address(h)) {

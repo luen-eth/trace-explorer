@@ -42,7 +42,10 @@ async fn main() -> Result<()> {
         "connected to node"
     );
 
-    let start_block = cfg.start_block.unwrap_or(0);
+    let start_block = match cfg.start_from_head {
+        Some(offset) => identity.head_number.saturating_sub(offset),
+        None => cfg.start_block.unwrap_or(0),
+    };
     let has_same_genesis = match chain::instance_for_rpc_url(&pool, &cfg.rpc_http_url).await? {
         Some(inst) => inst.genesis_hash == identity.genesis_hash,
         None => false,
