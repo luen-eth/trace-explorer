@@ -108,7 +108,7 @@ export function formatNative(
   value: string | null | undefined,
   symbol: string = NATIVE_SYMBOL,
   decimals: number = NATIVE_DECIMALS,
-  maxFractionDigits = 6,
+  maxFractionDigits = NATIVE_DECIMALS,
 ): string {
   const scaled = formatTokenAmount(value, decimals, maxFractionDigits);
   if (scaled === null) return MISSING;

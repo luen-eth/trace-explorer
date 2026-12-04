@@ -28,7 +28,7 @@ export function Amount({
   const title = grouped === null ? undefined : `${grouped} (base units)`;
 
   if (native) {
-    const label = formatNative(value, NATIVE_SYMBOL, NATIVE_DECIMALS, 6);
+    const label = formatNative(value, NATIVE_SYMBOL, NATIVE_DECIMALS, NATIVE_DECIMALS);
     const [shown = MISSING, unit = ""] = [label.slice(0, label.lastIndexOf(" ")), label.slice(label.lastIndexOf(" ") + 1)];
     return (
       <span className="amount" title={title}>
@@ -39,7 +39,7 @@ export function Amount({
   }
 
   if (typeof decimals === "number") {
-    const scaled = formatTokenAmount(value, decimals, 6);
+    const scaled = formatTokenAmount(value, decimals, Math.min(decimals, 18));
     return (
       <span className="amount" title={title}>
         <span className="amount-value">{scaled ?? MISSING}</span>
