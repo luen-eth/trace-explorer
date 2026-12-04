@@ -86,42 +86,68 @@ pub fn u256_to_dec(v: U256) -> BigDecimal {
 
 /// Plain decimal rendering, never scientific notation: a JSON number string
 /// such as "7000000000000000000" can be parsed by BigInt, "7e+18" cannot.
+/// Expand a NUMERIC value into its full digit string. PostgreSQL hands the
+/// driver a value such as 1E+5 (bigint 1, scale -5) for 100000; dropping the
+/// scale would silently divide by 10^5.
+fn numeric_digits(value: &BigDecimal) -> (bool, String) {
+    let (bi, scale) = value.clone().into_bigint_and_exponent();
+    let negative = bi.sign() == Sign::Minus;
+    let mut digits = bi.magnitude().to_string();
+    if scale > 0 {
+        let d = scale as usize;
+        if digits.len() <= d {
+            digits = format!("{}{}", "0".repeat(d - digits.len() + 1), digits);
+        }
+        let split = digits.len() - d;
+        digits.insert(split, '.');
+    } else if scale < 0 {
+        digits.push_str(&"0".repeat((-scale) as usize));
+    }
+    (negative, digits)
+}
+
 /// Render a NUMERIC(78,0) as a decimal with `decimals` places, trimming
 /// trailing zeros: 5801464200000000 with 18 -> "0.0058014642".
 pub fn format_units(value: &BigDecimal, decimals: u32) -> String {
-    let (bi, _) = value.clone().into_bigint_and_exponent();
-    let negative = bi.sign() == num_bigint::Sign::Minus;
-    let digits = bi.magnitude().to_string();
+    let (negative, mut digits) = numeric_digits(value);
+    let sign = if negative { "-" } else { "" };
     let d = decimals as usize;
-    let body = if d == 0 {
-        digits
-    } else if digits.len() > d {
-        let split = digits.len() - d;
-        let whole = &digits[..split];
-        let frac = digits[split..].trim_end_matches('0');
-        if frac.is_empty() {
-            whole.to_string()
-        } else {
-            format!("{whole}.{frac}")
-        }
+    if d == 0 {
+        return format!("{sign}{digits}");
+    }
+    if digits.len() <= d {
+        digits = format!("{}{}", "0".repeat(d - digits.len() + 1), digits);
+    }
+    let split = digits.len() - d;
+    let mut whole = digits[..split].to_string();
+    let mut frac = digits[split..].to_string();
+    while frac.ends_with('0') {
+        frac.pop();
+    }
+    if whole.is_empty() {
+        whole = "0".to_string();
+    }
+    if frac.is_empty() {
+        format!("{sign}{whole}")
     } else {
-        let frac = format!("{:0>width$}", digits, width = d);
-        let frac = frac.trim_end_matches('0');
-        if frac.is_empty() {
-            "0".to_string()
-        } else {
-            format!("0.{frac}")
-        }
-    };
-    if negative { format!("-{body}") } else { body }
+        format!("{sign}{whole}.{frac}")
+    }
 }
 
-pub fn plain_dec(d: &BigDecimal) -> String {
-    let (bi, scale) = d.clone().into_bigint_and_exponent();
-    if scale <= 0 {
-        bi.to_string()
+pub fn plain_dec(value: &BigDecimal) -> String {
+    let (negative, mut digits) = numeric_digits(value);
+    if digits.contains('.') {
+        while digits.ends_with('0') {
+            digits.pop();
+        }
+        if digits.ends_with('.') {
+            digits.pop();
+        }
+    }
+    if negative {
+        format!("-{digits}")
     } else {
-        d.normalized().to_string()
+        digits
     }
 }
 
@@ -313,6 +339,20 @@ mod tests {
     fn hex_u256_rejects_overflow() {
         let too_big = Value::String(format!("0x1{}", "0".repeat(64)));
         assert!(hex_u256(&too_big).is_none());
+    }
+
+    #[test]
+    fn scientific_numeric_is_expanded() {
+        use std::str::FromStr;
+        // PostgreSQL returns 1E+5 (bigint 1, scale -5) for 100000.
+        let v = BigDecimal::from_str("1E+5").unwrap();
+        assert_eq!(plain_dec(&v), "100000");
+        let v = BigDecimal::from_str("2E+9").unwrap();
+        assert_eq!(plain_dec(&v), "2000000000");
+        let v = BigDecimal::from_str("5.8014642E+15").unwrap();
+        assert_eq!(plain_dec(&v), "5801464200000000");
+        assert_eq!(format_units(&v, 18), "0.0058014642");
+        assert_eq!(format_units(&BigDecimal::from_str("6E+7").unwrap(), 9), "0.06");
     }
 
     #[test]
