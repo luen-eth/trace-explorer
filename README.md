@@ -194,6 +194,7 @@ docs               architecture, coverage, acceptance, performance, limitations
 * [Acceptance matrix](docs/acceptance.md) — every requirement with status and evidence
 * [Performance](docs/performance.md)
 * [Limitations](docs/limitations.md)
+* [Roadmap](docs/roadmap.md) — what is left, in priority order
 * [Mainnet run](docs/mainnet.md)
 * [Local post-merge devnet](docs/pos.md)
 * [HTTP/JSON contract](docs/api.md)

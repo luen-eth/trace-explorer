@@ -1,0 +1,162 @@
+# Roadmap
+
+What is left, in priority order. Each item names the gap, the evidence that it
+is real, and what "done" means. Statuses come from
+[acceptance.md](acceptance.md), [limitations.md](limitations.md) and
+[coverage.md](coverage.md).
+
+## P0 — correctness and data quality
+
+### 1. EIP-7702 on a Prague node
+
+The local post-merge devnet runs the Prague hardfork, so a type-4 transaction is
+possible. The fixture tool does not submit one and the explorer does not decode
+the delegation designator yet.
+
+Done when: a real `authorizationList` transaction is mined on
+`docker-compose.pos.yml`; the address page shows the delegation target
+separately from code; the authorization effect is kept apart from the execution
+frame commit (valid even when the outer frame reverts); the fixture manifest no
+longer says "the local node reports no Prague support".
+
+### 2. Curated contract labels
+
+Etherscan labels `0x4838…` as "Titan Builder" and `0x0000…E08A90` as
+"Uniswap V4: Pool Manager"; the explorer shows the raw address only.
+
+Done when: a `labels.json` (address → label, kind, source URL) is loaded by the
+indexer/API, shown on block producer, transaction to/from, transfers and the
+address page, and every label carries its source. Never a guessed label.
+
+### 3. Source verification and proxy implementation
+
+An ABI alone is not source verification, and the contract page shows
+`unverified` for everything.
+
+Done when: `explorer-fixtures`/a CLI can import ABI + source + compiler
+settings; bytecode matching covers compiler version, optimizer, evmVersion,
+library links and immutable ranges (recorded windows); the page shows
+full/partial/unverified, the implementation ABI for a proxy, and never decodes a
+historic call with today's implementation ABI.
+
+### 4. ERC-4337 end to end
+
+The official EntryPoint v0.7.0 is deployed, matched (two immutable windows) and
+registered, but no UserOperation is submitted.
+
+Done when: a UserOperation is signed deterministically and executed via
+`handleOps`; the UI links the `UserOperationEvent` to the bundle transaction and
+never treats a UserOp as an L1 transaction; a lookalike event from another
+contract stays undecoded.
+
+## P1 — parity with Etherscan where chain data allows it
+
+### 5. Transaction and block tab layout
+
+Etherscan has Overview / Internal Txns / Logs / State / Advanced Filter; the
+explorer renders sections on one page and has no State diff.
+
+Done when: the transaction page has tabs, the block page has a collapsible "More
+Details" and action filters keep their counts, and a state-diff view appears
+only when the node returns one (`debug_traceTransaction` prestate on Anvil).
+
+### 6. Block gas indicators and extra-data text
+
+Etherscan shows `62.70%` of gas limit, `+25% Gas Target`, and the printable
+text of `extraData`; the explorer shows the numbers and hex only.
+
+Done when: gas used % of limit, % versus gas target (limit/2), and the UTF-8
+text of extraData are rendered when printable.
+
+### 7. Action categories
+
+Etherscan counts Commit / ETH Transfer / Swap / Token Approval / Token Transfer
+/ Unwrap / Bridge / Cancel / Deposit / Withdraw / Mint / Failed per transaction.
+The explorer counts overlapping "transactions containing X".
+
+Done when: the categories come from selectors and logs (swap, bridge, unwrap,
+commit, deposit, withdraw, mint, cancel), are mutually exclusive, and the counts
+match a manual classification of the same block.
+
+### 8. Address activity context
+
+Etherscan shows "funded by", first/last activity, private name tags.
+
+Done when: the first inbound native transfer is linked with its block and time
+(already in the API), the first/last activity is shown, and a local name-tag
+file (PII, git-ignored) is supported.
+
+### 9. Token analytics and export
+
+Etherscan shows full holder count, 24h transfers, DEX trades, analytics, CSV
+export.
+
+Done when: the holder count and 24h delta are labelled as derived from indexed
+transfers, holders/transfers can be exported as CSV, and a DEX-decoding view
+appears only for known routers (never a guessed trade).
+
+## P2 — scale and operations
+
+### 10. Storage for 100k+ blocks
+
+Measured: a busy modern block costs ~2.7 MB; `raw` payloads are ~86 % of it.
+
+Done when: the block raw stores transaction hashes instead of full transactions,
+`logs.raw` no longer duplicates typed columns, `blocks`/`logs`/`transactions` are
+range-partitioned by block number, `default_toast_compression = lz4` is set, and
+the per-block size is measured again with the same dataset.
+
+### 11. Orphan and reorg lifecycle
+
+Orphaned rows are kept forever and re-indexed blocks can duplicate raw.
+
+Done when: an orphan retention/archive policy exists, the reorg window is
+documented and tested beyond 64 blocks, and a cleanup job reports what it would
+remove before removing anything.
+
+### 12. Full mainnet history
+
+The demo indexes 99 000 → 100 000 with a labelled gap.
+
+Done when: `START_BLOCK=0` completes with an archive endpoint (token), the gap
+report shows the exact covered range, and a restart resumes from the checkpoint
+without re-fetching committed blocks.
+
+### 13. Beacon-chain devnet
+
+Anvil is an execution-layer post-merge devnet; there is no beacon chain, so
+slots, epochs, proposer and finality stay absent.
+
+Done when: a Kurtosis ethereum-package devnet (Prysm/Lighthouse + Geth) is
+indexed from genesis, and finality labels appear only when the beacon API
+reports them.
+
+### 14. Multiple chains in one UI
+
+One chain instance per deployment today.
+
+Done when: several instances (local, mainnet, PoS devnet) can be selected in
+the UI, and each view states its chain, range and coverage.
+
+## P3 — quality gates
+
+### 15. CI for every node profile
+
+Unit tests, integration checks and Playwright run per profile.
+
+Done when: `make test`, `make itest-pos` and `make e2e-pos` exist, the
+capability matrix per node is recorded, and a failing gate blocks a release.
+
+### 16. Automated performance gates
+
+LCP/CLS and query p95 are measured by a script today.
+
+Done when: `make perf-gate` runs on the production build, fails on a miss, and
+stores the numbers in `docs/performance.md`.
+
+### 17. Accessibility audit
+
+Keyboard/focus/contrast are checked by hand.
+
+Done when: axe (or equivalent) runs in Playwright with zero serious violations
+on every page, and the dark/light themes are both checked.
