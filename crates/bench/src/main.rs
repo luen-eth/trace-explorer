@@ -353,7 +353,7 @@ async fn read_bench(
 
 async fn write_bench(
     pool: &PgPool,
-    _cfg: &Config,
+    cfg: &Config,
     blocks: u64,
     txs_per_block: u64,
     logs_per_tx: u64,
@@ -377,6 +377,7 @@ async fn write_bench(
         label: "synthetic-bench".to_string(),
         client_version: "explorer-bench".to_string(),
         start_block: 0,
+                            end_block: cfg.end_block,
     };
     let instance = chain::ensure_instance(pool, &spec).await?;
 

@@ -30,6 +30,18 @@ The stack contains `postgres`, `migrate`, `ganache`, `backend`, `indexer` and
 the frontend waits for the backend to be healthy. All published ports are
 bound to `127.0.0.1`.
 
+## Ethereum mainnet demo
+
+```bash
+docker compose -f docker-compose.mainnet.yml up --build -d
+# http://localhost:3000  API: http://localhost:8082/api/v1/status
+```
+
+By default it indexes blocks 99 000 → 100 000 on a public RPC and stops at
+100 000 (`sync.mode = complete`); the historical gap is labelled. The full
+history run is `START_BLOCK=0 END_BLOCK=` with an archive endpoint. What the
+public node could and could not do is measured in `docs/mainnet.md`.
+
 ## Connect to an existing node
 
 ```bash

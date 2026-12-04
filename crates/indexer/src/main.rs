@@ -58,6 +58,7 @@ async fn main() -> Result<()> {
             label: cfg.chain_label.clone(),
             client_version: identity.client_version.clone(),
             start_block: start,
+            end_block: cfg.end_block,
         },
     )
     .await?;
@@ -92,7 +93,14 @@ async fn main() -> Result<()> {
     }
 
     // Record what the node can really do before indexing anything.
-    let caps = capabilities::probe(&rpc).await;
+    let caps = if cfg.probe_capabilities {
+        capabilities::probe(&rpc).await
+    } else {
+        tracing::warn!(
+            "capability probing is disabled (PROBE_CAPABILITIES=false); capabilities are reported as not probed"
+        );
+        Vec::new()
+    };
     for cap in &caps {
         sqlx::query(
             "INSERT INTO rpc_capabilities (instance_id, method, variant, status, detail, probed_at)
@@ -124,7 +132,30 @@ async fn main() -> Result<()> {
             && c.variant == "structLogs"
             && c.status == "unsupported"
     });
-    let trace_enabled = cfg.trace_enabled && !trace_unsupported;
+    let trace_enabled = cfg.trace_enabled && cfg.probe_capabilities && !trace_unsupported;
+    if !trace_enabled {
+        // No probe was run (or the node said it cannot trace): drop queued
+        // trace jobs so they do not sit in the queue, and say why.
+        sqlx::query("DELETE FROM index_jobs WHERE instance_id=$1 AND kind='trace' AND status<>'done'")
+            .bind(instance.id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO enrichment_coverage
+               (instance_id, kind, as_of_block, complete_through, supported, detail)
+             VALUES ($1,'trace',0,0,'unsupported',$2)
+             ON CONFLICT (instance_id, kind) DO UPDATE SET
+               supported = 'unsupported', detail = EXCLUDED.detail, updated_at = now()",
+        )
+        .bind(instance.id)
+        .bind(if cfg.probe_capabilities {
+            "the node reported debug_traceTransaction as unavailable"
+        } else {
+            "capability probing was disabled for this run, so trace enrichment is off"
+        })
+        .execute(&pool)
+        .await?;
+    }
     if cfg.trace_enabled && trace_unsupported {
         tracing::warn!("debug_traceTransaction is not usable; trace enrichment is disabled");
         sqlx::query(

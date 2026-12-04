@@ -163,9 +163,23 @@ pub async fn ingest_block(
         .collect();
     load_hints(&mut tx, instance_id, &log_addresses, &mut hints).await?;
 
+    let pre_byzantium_status: Option<u16> = if bundle.receipts.iter().any(|r| r.status.is_some()) {
+        None
+    } else {
+        match (bundle.receipts.last(), b.state_root) {
+            (Some(last), Some(state_root)) if last.root == Some(state_root) => Some(1),
+            _ => None,
+        }
+    };
+
     for t in &bundle.txs {
         let receipt = receipts_by_hash.get(&t.hash).copied();
-        let status = receipt.and_then(|r| r.status);
+        // Before Byzantium receipts carry post-state roots and no status. The
+        // last receipt's root equals the block's state root when the whole
+        // block succeeded; then every transaction in it succeeded. If it does
+        // not match, the failing transaction cannot be identified from the
+        // receipts alone, so the status stays unknown instead of invented.
+        let status = receipt.and_then(|r| r.status).or(pre_byzantium_status);
         let gas_used = receipt.and_then(|r| r.gas_used);
         let effective = receipt
             .and_then(|r| r.effective_gas_price)

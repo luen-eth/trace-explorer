@@ -11,6 +11,8 @@ pub struct Config {
     pub rpc_ws_url: Option<String>,
     pub chain_label: String,
     pub start_block: Option<u64>,
+    /// Stop indexing after this block. `None` follows the node head.
+    pub end_block: Option<u64>,
     pub poll_interval: Duration,
     pub fetch_concurrency: usize,
     pub rpc_batch_size: usize,
@@ -26,6 +28,9 @@ pub struct Config {
     pub api_bind: String,
     pub api_port: u16,
     pub metrics_detail: bool,
+    /// Probing exotic methods can be slow on a public endpoint; a run may
+    /// skip it and say so instead of claiming the node supports them.
+    pub probe_capabilities: bool,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -63,12 +68,20 @@ impl Config {
                     .with_context(|| format!("START_BLOCK must be a block number or 'genesis', got {v:?}"))?,
             ),
         };
+        let end_block = match env("END_BLOCK") {
+            None => None,
+            Some(v) => Some(
+                v.parse::<u64>()
+                    .with_context(|| format!("END_BLOCK must be a block number, got {v:?}"))?,
+            ),
+        };
         Ok(Self {
             database_url,
             rpc_http_url,
             rpc_ws_url: env("RPC_WS_URL"),
             chain_label: env_or("CHAIN_LABEL", "local-ganache"),
             start_block,
+            end_block,
             poll_interval: env_ms("POLL_INTERVAL_MS", 1_000)?,
             fetch_concurrency: env_u64("FETCH_CONCURRENCY", 8)? as usize,
             rpc_batch_size: env_u64("RPC_BATCH_SIZE", 20)?.max(1) as usize,
@@ -84,7 +97,13 @@ impl Config {
             api_bind: env_or("API_BIND", "0.0.0.0"),
             api_port: env_u64("API_PORT", 8080)? as u16,
             metrics_detail: env_or("METRICS_DETAIL", "true") != "false",
+            probe_capabilities: env_or("PROBE_CAPABILITIES", "true") != "false",
         })
+    }
+
+    pub fn with_end_block(mut self, block: u64) -> Self {
+        self.end_block = Some(block);
+        self
     }
 
     pub fn with_start_block(mut self, block: u64) -> Self {

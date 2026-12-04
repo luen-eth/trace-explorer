@@ -708,8 +708,12 @@ pub async fn status(pool: &PgPool, instance_id: i64) -> Result<Value> {
     let coverage = coverage(pool, instance_id).await?;
 
     let start = inst.start_block.max(0) as u64;
-    let target = head.0.max(start);
-    let done = indexed_number.saturating_sub(start);
+    let target = inst
+        .end_block
+        .map(|end| head.0.min(end as u64))
+        .unwrap_or(head.0)
+        .max(start);
+    let done = (indexed_number.saturating_sub(start) + 1).min(head.0.saturating_sub(start) + 1);
     let total = (target - start) + 1;
     let progress = if total == 0 {
         100.0
@@ -750,7 +754,13 @@ pub async fn status(pool: &PgPool, instance_id: i64) -> Result<Value> {
             "hash": indexed_hash.map(|h| format!("0x{}", hex::encode(h.as_slice()))),
         },
         "sync": {
-            "mode": if synced { "live" } else { "backfill" },
+            "mode": if inst.end_block.is_some() && indexed_number >= inst.end_block.unwrap_or(0) as u64 {
+                "complete"
+            } else if synced {
+                "live"
+            } else {
+                "backfill"
+            },
             "backfill_from": start,
             "backfill_to": target,
             "progress_pct": progress,
@@ -761,6 +771,12 @@ pub async fn status(pool: &PgPool, instance_id: i64) -> Result<Value> {
             "unsupported": unsupported,
             "unknown": unknown,
             "items": capabilities,
+            "probed": !capabilities.is_empty(),
+            "note": if capabilities.is_empty() {
+                "capability probing was disabled for this run (PROBE_CAPABILITIES=false)"
+            } else {
+                ""
+            },
         },
         "stats": stats,
         "queues": queues,

@@ -245,6 +245,8 @@ impl LogData {
 
 #[derive(Debug, Clone)]
 pub struct ReceiptData {
+    /// Pre-Byzantium receipts carry a post-state root instead of a status.
+    pub root: Option<B256>,
     pub status: Option<u16>,
     pub cumulative_gas_used: Option<U256>,
     pub gas_used: Option<U256>,
@@ -269,6 +271,7 @@ impl ReceiptData {
             _ => Vec::new(),
         };
         Ok(Self {
+            root: opt_hex_b256(obj.get("root")),
             status: obj.get("status").and_then(hex_u64).map(|v| v as u16),
             cumulative_gas_used: obj.get("cumulativeGasUsed").and_then(hex_u256),
             gas_used: obj.get("gasUsed").and_then(hex_u256),

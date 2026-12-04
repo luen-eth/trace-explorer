@@ -18,6 +18,7 @@ CREATE TABLE chain_instances (
     head_hash       bytea,
     head_timestamp  bigint,
     start_block     bigint      NOT NULL DEFAULT 0,
+    end_block       bigint,
     archive_checked_at timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),

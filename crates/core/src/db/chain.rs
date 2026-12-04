@@ -21,6 +21,7 @@ pub struct ChainInstance {
     pub head_number: Option<i64>,
     pub head_hash: Option<Vec<u8>>,
     pub start_block: i64,
+    pub end_block: Option<i64>,
 }
 
 pub struct InstanceSpec {
@@ -31,6 +32,7 @@ pub struct InstanceSpec {
     pub label: String,
     pub client_version: String,
     pub start_block: u64,
+    pub end_block: Option<u64>,
 }
 
 pub async fn detect_identity(rpc: &RpcClient) -> Result<ChainIdentity> {
@@ -96,8 +98,9 @@ pub async fn ensure_instance(pool: &PgPool, spec: &InstanceSpec) -> Result<Chain
         None => {
             let row = sqlx::query(
                 "INSERT INTO chain_instances
-                 (chain_id, network_id, genesis_hash, rpc_url, label, client_version, start_block)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+                 (chain_id, network_id, genesis_hash, rpc_url, label, client_version,
+                  start_block, end_block)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
             )
             .bind(spec.chain_id as i64)
             .bind(&spec.network_id)
@@ -106,6 +109,7 @@ pub async fn ensure_instance(pool: &PgPool, spec: &InstanceSpec) -> Result<Chain
             .bind(&spec.label)
             .bind(&spec.client_version)
             .bind(spec.start_block as i64)
+            .bind(spec.end_block.map(|e| e as i64))
             .fetch_one(pool)
             .await?;
             tracing::info!(chain_id = spec.chain_id, "created chain instance");
@@ -138,8 +142,8 @@ pub async fn ensure_instance(pool: &PgPool, spec: &InstanceSpec) -> Result<Chain
                 let row = sqlx::query(
                     "INSERT INTO chain_instances
                      (chain_id, network_id, genesis_hash, rpc_url, label, client_version,
-                      start_block, epoch, reset_count)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+                      start_block, epoch, reset_count, end_block)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
                 )
                 .bind(spec.chain_id as i64)
                 .bind(&spec.network_id)
@@ -150,6 +154,7 @@ pub async fn ensure_instance(pool: &PgPool, spec: &InstanceSpec) -> Result<Chain
                 .bind(spec.start_block as i64)
                 .bind(row.get::<i32, _>("epoch") + 1)
                 .bind(row.get::<i32, _>("reset_count") + 1)
+                .bind(row.try_get::<Option<i64>, _>("end_block").ok().flatten())
                 .fetch_one(pool)
                 .await?;
                 sqlx::query("UPDATE chain_instances SET active = false WHERE id = $1")
@@ -185,8 +190,8 @@ async fn probe_node_hash(_pool: &PgPool, _instance: i64, _number: i64) -> Result
 
 pub async fn load_instance(pool: &PgPool, id: i64) -> Result<ChainInstance> {
     let row = sqlx::query(
-        "SELECT id, chain_id, network_id, genesis_hash, rpc_url, label, client_version, epoch,
-                reset_count, head_number, head_hash, start_block
+        "SELECT id, chain_id, network_id, genesis_hash, rpc_url, label, client_version,
+                epoch, reset_count, head_number, head_hash, start_block, end_block
          FROM chain_instances WHERE id = $1",
     )
     .bind(id)
@@ -205,6 +210,7 @@ pub async fn load_instance(pool: &PgPool, id: i64) -> Result<ChainInstance> {
         head_number: row.get("head_number"),
         head_hash: row.get("head_hash"),
         start_block: row.get("start_block"),
+        end_block: row.get("end_block"),
     })
 }
 

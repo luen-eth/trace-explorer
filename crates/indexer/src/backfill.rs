@@ -53,7 +53,19 @@ pub async fn run(
                 .await?;
         }
 
-        let target = head.saturating_sub(cfg.confirmations);
+        // END_BLOCK caps the range so a demo can stop at a chosen height.
+        let target = head
+            .saturating_sub(cfg.confirmations)
+            .min(cfg.end_block.unwrap_or(u64::MAX));
+        if let Some(end) = cfg.end_block {
+            if next > end {
+                // Nothing left to index; keep the head columns current and wait.
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep(cfg.poll_interval) => continue,
+                }
+            }
+        }
 
         // Reorg / head-regression check before extending the chain.
         if let Some(hash) = last_hash {
@@ -375,12 +387,21 @@ async fn fetch_receipts(
         if out.len() == txs.len() {
             return Ok(out);
         }
-        tracing::warn!(
-            number = block.number,
-            expected = txs.len(),
-            got = out.len(),
-            "eth_getBlockReceipts returned an unexpected count; falling back to per-tx receipts"
-        );
+        if out.is_empty() {
+            // Nodes that keep only recent receipts answer with an empty array
+            // for old blocks. Per-transaction receipts are still served.
+            tracing::debug!(
+                number = block.number,
+                "eth_getBlockReceipts has no receipts for this block; using per-tx receipts"
+            );
+        } else {
+            tracing::warn!(
+                number = block.number,
+                expected = txs.len(),
+                got = out.len(),
+                "eth_getBlockReceipts returned an unexpected count; falling back to per-tx receipts"
+            );
+        }
     }
 
     let calls: Vec<(String, Value)> = txs

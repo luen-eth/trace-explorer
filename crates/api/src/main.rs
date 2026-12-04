@@ -128,6 +128,7 @@ async fn main() -> Result<()> {
                             label: cfg.chain_label.clone(),
                             client_version: identity.client_version.clone(),
                             start_block: cfg.start_block.unwrap_or(0),
+                            end_block: cfg.end_block,
                         },
                     )
                     .await?;
