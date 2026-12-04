@@ -16,7 +16,7 @@ import { Badge } from "@/components/badge";
 import { Field, FieldList } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { getBlock } from "@/lib/api";
-import { MISSING, formatBytes, formatCount, formatIntegerString, formatTimestamp, formatGwei } from "@/lib/format";
+import { MISSING, formatBytes, formatCount, formatIntegerString, formatTimestamp, formatGwei, formatNative } from "@/lib/format";
 import { blockHref } from "@/lib/routes";
 import type { BlockDetailResponse } from "@/lib/types";
 
@@ -174,6 +174,17 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
           </Field>
           <Field label="Tips (block reward)">
             <Amount value={block.tips} native />
+          </Field>
+          <Field label="Total fees">
+            <Amount value={block.total_fees} native />
+          </Field>
+          <Field label="Withdrawals">
+            <span className="mono">
+              {formatCount(block.withdrawal_count ?? null)}
+              {block.withdrawal_total && block.withdrawal_total !== "0" ? (
+                <span className="muted"> · {formatNative(block.withdrawal_total)}</span>
+              ) : null}
+            </span>
           </Field>
           <Field label="Finality">
             <Badge tone="muted" title={block.finality?.reason ?? undefined}>

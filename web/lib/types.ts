@@ -175,6 +175,9 @@ export interface BlockSummary {
 export interface BlockDetail extends BlockSummary {
   burnt_fees?: Nullable<string>;
   tips?: Nullable<string>;
+  total_fees?: Nullable<string>;
+  withdrawal_count?: Nullable<number>;
+  withdrawal_total?: Nullable<string>;
   internal_tx_count?: Nullable<number>;
   actions?: {
     eth_transfer?: Nullable<number>;

@@ -162,6 +162,23 @@ pub async fn block_detail(
         .flatten(),
         None => None,
     };
+    // Withdrawals are only in post-Shanghai blocks; they are read from the
+    // verbatim block payload, so no re-index is needed for them.
+    let withdrawals = r
+        .get::<Value, _>("raw")
+        .get("withdrawals")
+        .and_then(|w| w.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let withdrawal_count = withdrawals.len() as i64;
+    let withdrawal_total: BigDecimal = withdrawals.iter().fold(BigDecimal::from(0), |acc, w| {
+        let amount = w.get("amount").and_then(crate::util::hex_u256).unwrap_or(alloy_primitives::U256::ZERO);
+        acc + crate::util::u256_to_dec(amount)
+    });
+    let total_fees = match (&tips, &burnt_fees) {
+        (Some(t), Some(b)) => Some(t + b),
+        _ => None,
+    };
     let internal_tx_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM traces WHERE instance_id=$1 AND block_number=$2
          AND canonical AND NOT top_level",
@@ -173,7 +190,7 @@ pub async fn block_detail(
     let action_row = sqlx::query(
         "SELECT
            count(*) FILTER (WHERE created_contract IS NOT NULL) AS creations,
-           count(*) FILTER (WHERE value > 0 AND input_len = 0) AS eth_transfers,
+           count(*) FILTER (WHERE value > 0) AS eth_transfers,
            count(*) FILTER (WHERE status = 0) AS failed
          FROM transactions WHERE instance_id=$1 AND block_number=$2 AND canonical",
     )
@@ -182,14 +199,16 @@ pub async fn block_detail(
     .fetch_one(pool)
     .await?;
     let token_transfer_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM token_transfers WHERE instance_id=$1 AND block_hash=$2 AND canonical",
+        "SELECT count(DISTINCT tx_hash) FROM token_transfers
+         WHERE instance_id=$1 AND block_hash=$2 AND canonical",
     )
     .bind(instance_id)
     .bind(r.get::<Vec<u8>, _>("hash"))
     .fetch_one(pool)
     .await?;
     let approval_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM token_approvals WHERE instance_id=$1 AND block_hash=$2 AND canonical",
+        "SELECT count(DISTINCT tx_hash) FROM token_approvals
+         WHERE instance_id=$1 AND block_hash=$2 AND canonical",
     )
     .bind(instance_id)
     .bind(r.get::<Vec<u8>, _>("hash"))
@@ -224,6 +243,9 @@ pub async fn block_detail(
         "canonical": r.get::<bool, _>("canonical"),
         "burnt_fees": dec(burnt_fees.as_ref()),
         "tips": dec(tips.as_ref()),
+        "total_fees": dec(total_fees.as_ref()),
+        "withdrawal_count": withdrawal_count,
+        "withdrawal_total": dec(Some(&withdrawal_total)),
         "internal_tx_count": internal_tx_count,
         "actions": {
             "eth_transfer": action_row.get::<i64, _>("eth_transfers"),
