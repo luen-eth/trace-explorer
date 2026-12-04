@@ -173,6 +173,17 @@ export interface BlockSummary {
 }
 
 export interface BlockDetail extends BlockSummary {
+  burnt_fees?: Nullable<string>;
+  tips?: Nullable<string>;
+  internal_tx_count?: Nullable<number>;
+  actions?: {
+    eth_transfer?: Nullable<number>;
+    token_transfer?: Nullable<number>;
+    token_approval?: Nullable<number>;
+    contract_creation?: Nullable<number>;
+    failed?: Nullable<number>;
+  };
+  finality?: Nullable<{ status?: Nullable<string>; reason?: Nullable<string> }>;
   difficulty?: Nullable<string>;
   total_difficulty?: Nullable<string>;
   state_root?: Nullable<string>;
@@ -207,6 +218,9 @@ export interface BlockDetailResponse {
 
 export interface TransactionSummary {
   hash?: Nullable<string>;
+  method?: Nullable<string>;
+  direction?: Nullable<string>;
+  token_transfer_count?: Nullable<number>;
   from?: Nullable<string>;
   to?: Nullable<string>;
   created_contract?: Nullable<string>;
@@ -234,6 +248,7 @@ export interface SignatureParts {
 }
 
 export interface TransactionDetail {
+  method?: Nullable<{ name?: Nullable<string>; signature?: Nullable<string>; note?: Nullable<string> }>;
   hash?: Nullable<string>;
   block_number?: Nullable<number>;
   block_hash?: Nullable<string>;
@@ -406,6 +421,12 @@ export interface AddressNftHolding {
 }
 
 export interface AddressResponse {
+  funded_by?: Nullable<{
+    address?: Nullable<string>;
+    block_number?: Nullable<number>;
+    timestamp?: Nullable<number>;
+    iso?: Nullable<string>;
+  }>;
   address?: AddressInfo;
   native?: Nullable<NativeBalance>;
   counters?: AddressCounters;
@@ -471,6 +492,8 @@ export interface TokenDetection {
 }
 
 export interface TokenDetail extends TokenSummary {
+  holder_count?: Nullable<number>;
+  transfers_24h?: Nullable<number>;
   detection?: Nullable<TokenDetection>;
   confidence?: Nullable<string>;
 }
@@ -489,6 +512,8 @@ export interface SupplyInfo {
 }
 
 export interface TokenDetailResponse {
+  holder_count?: Nullable<number>;
+  transfers_24h?: Nullable<number>;
   token?: TokenDetail;
   holders?: HolderRow[];
   supply?: Nullable<SupplyInfo>;

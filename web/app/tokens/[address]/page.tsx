@@ -144,6 +144,12 @@ async function TokenDetailView({ address }: { address: string }) {
           <Field label="Transfers indexed">
             <span className="mono">{formatInt(data.transfers_count ?? null)}</span>
           </Field>
+          <Field label="Holders (derived)">
+            <span className="mono">{formatInt(data.holder_count ?? null)}</span>
+          </Field>
+          <Field label="Transfers (24h)">
+            <span className="mono">{formatInt(data.transfers_24h ?? null)}</span>
+          </Field>
         </FieldList>
       </MetadataPanel>
 

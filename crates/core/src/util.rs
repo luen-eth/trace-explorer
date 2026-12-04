@@ -86,6 +86,36 @@ pub fn u256_to_dec(v: U256) -> BigDecimal {
 
 /// Plain decimal rendering, never scientific notation: a JSON number string
 /// such as "7000000000000000000" can be parsed by BigInt, "7e+18" cannot.
+/// Render a NUMERIC(78,0) as a decimal with `decimals` places, trimming
+/// trailing zeros: 5801464200000000 with 18 -> "0.0058014642".
+pub fn format_units(value: &BigDecimal, decimals: u32) -> String {
+    let (bi, _) = value.clone().into_bigint_and_exponent();
+    let negative = bi.sign() == num_bigint::Sign::Minus;
+    let digits = bi.magnitude().to_string();
+    let d = decimals as usize;
+    let body = if d == 0 {
+        digits
+    } else if digits.len() > d {
+        let split = digits.len() - d;
+        let whole = &digits[..split];
+        let frac = digits[split..].trim_end_matches('0');
+        if frac.is_empty() {
+            whole.to_string()
+        } else {
+            format!("{whole}.{frac}")
+        }
+    } else {
+        let frac = format!("{:0>width$}", digits, width = d);
+        let frac = frac.trim_end_matches('0');
+        if frac.is_empty() {
+            "0".to_string()
+        } else {
+            format!("0.{frac}")
+        }
+    };
+    if negative { format!("-{body}") } else { body }
+}
+
 pub fn plain_dec(d: &BigDecimal) -> String {
     let (bi, scale) = d.clone().into_bigint_and_exponent();
     if scale <= 0 {

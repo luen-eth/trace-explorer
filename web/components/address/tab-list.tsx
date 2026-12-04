@@ -1,10 +1,11 @@
 import { Suspense } from "react";
 
 import { AddressLink } from "@/components/address-link";
+import { Amount } from "@/components/amount";
 import { StatusBadge } from "@/components/badge";
 import { HashLink } from "@/components/hash-link";
 import { TableSkeleton } from "@/components/skeleton";
-import { DataTable, NumberCell, WeiCell } from "@/components/table";
+import { DataTable, NumberCell } from "@/components/table";
 import { TabNav } from "@/components/tab-nav";
 import { TimeAgo } from "@/components/time-ago";
 import { TransfersTable } from "@/components/tx/transfers-table";
@@ -76,9 +77,11 @@ async function TransactionsTab({ address, state }: { address: string; state: Cur
           { key: "hash", label: "Hash" },
           { key: "block", label: "Block", align: "right" },
           { key: "age", label: "Age" },
+          { key: "method", label: "Method" },
+          { key: "direction", label: "Direction" },
           { key: "from", label: "From" },
           { key: "to", label: "To" },
-          { key: "value", label: "Value (wei)", align: "right" },
+          { key: "value", label: "Value", align: "right" },
           { key: "status", label: "Status" },
         ]}
       >
@@ -93,13 +96,21 @@ async function TransactionsTab({ address, state }: { address: string; state: Cur
             <td>
               <TimeAgo timestamp={tx.timestamp} iso={tx.iso} />
             </td>
+            <td className="mono">{tx.method ?? "transfer"}</td>
+            <td>
+              <span className={tx.direction === "out" ? "badge badge-warn" : "badge badge-neutral"}>
+                {tx.direction === "out" ? "OUT" : "IN"}
+              </span>
+            </td>
             <td>
               <AddressLink address={tx.from} />
             </td>
             <td>
               {tx.to ? <AddressLink address={tx.to} /> : <span className="muted">contract creation</span>}
             </td>
-            <WeiCell value={tx.value} />
+            <td className="col-right">
+              <Amount value={tx.value} native />
+            </td>
             <td>
               <StatusBadge status={tx.status} />
             </td>

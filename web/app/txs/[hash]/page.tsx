@@ -191,6 +191,15 @@ async function TransactionDetailView({ hash }: { hash: string }) {
           <Field label="Type">
             <span className="mono">{typeof tx.type === "number" ? tx.type : MISSING}</span>
           </Field>
+          <Field label="Method">
+            {tx.method ? (
+              <span className="mono" title={tx.method.signature ?? undefined}>
+                {tx.method.name}
+              </span>
+            ) : (
+              <span className="muted">not decoded</span>
+            )}
+          </Field>
           <Field label="Input length">
             <span className="mono">{formatInt(tx.input_len ?? null)} bytes</span>
           </Field>

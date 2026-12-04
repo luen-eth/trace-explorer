@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { AddressLink } from "@/components/address-link";
+import { Amount } from "@/components/amount";
 import { CanonicalBadge, StatusBadge } from "@/components/badge";
 import { NotIndexedState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -10,7 +11,8 @@ import { IndexedAsOf } from "@/components/indexed-as-of";
 import { JsonView } from "@/components/json-view";
 import { PageHeading } from "@/components/page-heading";
 import { DetailSkeleton } from "@/components/skeleton";
-import { DataTable, NumberCell, WeiCell } from "@/components/table";
+import { DataTable, NumberCell } from "@/components/table";
+import { Badge } from "@/components/badge";
 import { Field, FieldList } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { getBlock } from "@/lib/api";
@@ -22,6 +24,7 @@ export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ action?: string }>;
 }
 
 export async function generateMetadata({ params }: PageProps) {
@@ -29,13 +32,14 @@ export async function generateMetadata({ params }: PageProps) {
   return { title: `Block ${id}` };
 }
 
-export default async function BlockDetailPage({ params }: PageProps) {
+export default async function BlockDetailPage({ params, searchParams }: PageProps) {
   const { id } = await params;
+  const { action } = await searchParams;
 
   return (
     <>
       <Suspense fallback={<DetailSkeleton rows={6} />}>
-        <BlockDetail id={id} />
+        <BlockDetail id={id} action={action ?? "all"} />
       </Suspense>
       <Suspense fallback={<p className="data-note">Checking indexed head…</p>}>
         <IndexedAsOf prefix="This block" />
@@ -48,7 +52,7 @@ function IntegerText({ value }: { value: string | null | undefined }) {
   return <span className="mono">{formatIntegerString(value) ?? MISSING}</span>;
 }
 
-async function BlockDetail({ id }: { id: string }) {
+async function BlockDetail({ id, action }: { id: string; action: string }) {
   const result = await getBlock(id);
 
   if (!result.ok) {
@@ -74,6 +78,30 @@ async function BlockDetail({ id }: { id: string }) {
   }
 
   const transactions = data.transactions ?? [];
+  const ACTION_FILTERS = [
+    { id: "all", label: "All", count: () => transactions.length },
+    { id: "eth-transfer", label: "ETH Transfer", count: () => block.actions?.eth_transfer ?? 0 },
+    { id: "token-transfer", label: "Token Transfer", count: () => block.actions?.token_transfer ?? 0 },
+    { id: "token-approval", label: "Token Approval", count: () => block.actions?.token_approval ?? 0 },
+    { id: "contract-creation", label: "Contract Creation", count: () => block.actions?.contract_creation ?? 0 },
+    { id: "failed", label: "Failed", count: () => block.actions?.failed ?? 0 },
+  ];
+  const filtered = transactions.filter((tx) => {
+    switch (action) {
+      case "eth-transfer":
+        return BigInt(tx.value ?? "0") > 0n;
+      case "token-transfer":
+        return (tx.token_transfer_count ?? 0) > 0;
+      case "token-approval":
+        return false;
+      case "contract-creation":
+        return Boolean(tx.created_contract);
+      case "failed":
+        return tx.status === 0;
+      default:
+        return true;
+    }
+  });
   const prev = data.neighbors?.prev ?? null;
   const next = data.neighbors?.next ?? null;
 
@@ -129,6 +157,9 @@ async function BlockDetail({ id }: { id: string }) {
           <Field label="Transactions">
             <span className="mono">{formatCount(block.tx_count)}</span>
           </Field>
+          <Field label="Internal txns">
+            <span className="mono">{formatCount(block.internal_tx_count ?? null)}</span>
+          </Field>
           <Field label="Gas used">
             <IntegerText value={block.gas_used} />
           </Field>
@@ -137,6 +168,17 @@ async function BlockDetail({ id }: { id: string }) {
           </Field>
           <Field label="Base fee">
             <span className="mono">{formatGwei(block.base_fee)}</span>
+          </Field>
+          <Field label="Burnt fees">
+            <Amount value={block.burnt_fees} native />
+          </Field>
+          <Field label="Tips (block reward)">
+            <Amount value={block.tips} native />
+          </Field>
+          <Field label="Finality">
+            <Badge tone="muted" title={block.finality?.reason ?? undefined}>
+              not available
+            </Badge>
           </Field>
           <Field label="Producer">
             {block.miner ? <AddressLink address={block.miner} /> : <span className="muted">—</span>}
@@ -189,9 +231,21 @@ async function BlockDetail({ id }: { id: string }) {
       <section className="panel" aria-label="Block transactions">
         <header className="panel-head">
           <h2 className="panel-title">
-            Transactions <span className="count">{transactions.length}</span>
+            Transactions <span className="count">{filtered.length}</span>
           </h2>
         </header>
+        <nav className="action-filter" aria-label="Transaction actions">
+          {ACTION_FILTERS.map((entry) => (
+            <Link
+              key={entry.id}
+              href={`${blockHref({ number: block.number })}${entry.id === "all" ? "" : `?action=${entry.id}`}`}
+              className={entry.id === action ? "action-chip action-chip-active" : "action-chip"}
+              aria-current={entry.id === action ? "page" : undefined}
+            >
+              {entry.label} <span className="count">{entry.count()}</span>
+            </Link>
+          ))}
+        </nav>
         {transactions.length === 0 ? (
           <p className="panel-note">This block has no transactions.</p>
         ) : (
@@ -200,27 +254,33 @@ async function BlockDetail({ id }: { id: string }) {
             columns={[
               { key: "index", label: "#", align: "right" },
               { key: "hash", label: "Hash" },
+              { key: "method", label: "Method" },
               { key: "from", label: "From" },
               { key: "to", label: "To" },
-              { key: "value", label: "Value (wei)", align: "right" },
-              { key: "fee", label: "Fee (wei)", align: "right" },
+              { key: "value", label: "Value", align: "right" },
+              { key: "fee", label: "Fee", align: "right" },
               { key: "status", label: "Status" },
             ]}
           >
-            {transactions.map((tx, index) => (
+            {filtered.map((tx, index) => (
               <tr key={`${tx.hash ?? "tx"}-${tx.tx_index ?? index}`}>
                 <NumberCell>{tx.tx_index ?? index}</NumberCell>
                 <td>
                   <HashLink hash={tx.hash} kind="tx" />
                 </td>
+                <td className="mono">{tx.method ?? "transfer"}</td>
                 <td>
                   <AddressLink address={tx.from} />
                 </td>
                 <td>
                   {tx.to ? <AddressLink address={tx.to} /> : <span className="muted">contract creation</span>}
                 </td>
-                <WeiCell value={tx.value} />
-                <WeiCell value={tx.fee} />
+                <td className="col-right">
+                  <Amount value={tx.value} native />
+                </td>
+                <td className="col-right">
+                  <Amount value={tx.fee} native />
+                </td>
                 <td>
                   <StatusBadge status={tx.status} />
                 </td>

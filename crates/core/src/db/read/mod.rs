@@ -139,6 +139,63 @@ pub async fn block_detail(
     let Some(r) = row else { return Ok(None) };
 
     let ts: i64 = r.get("timestamp");
+    let n: i64 = r.get("number");
+    let base_fee = opt_dec(&r, "base_fee");
+    let gas_used = opt_dec(&r, "gas_used");
+    // Burnt fee = gasUsed × baseFee; tips = Σ gasUsed × (effective − base).
+    let burnt_fees = match (&gas_used, &base_fee) {
+        (Some(g), Some(b)) => Some(g * b),
+        _ => None,
+    };
+    let tips = match &base_fee {
+        Some(base) => sqlx::query_scalar::<_, Option<BigDecimal>>(
+            "SELECT SUM(t.gas_used * GREATEST(t.effective_gas_price - $3, 0))
+             FROM transactions t
+             WHERE t.instance_id=$1 AND t.block_number=$2 AND t.canonical
+               AND t.gas_used IS NOT NULL AND t.effective_gas_price IS NOT NULL",
+        )
+        .bind(instance_id)
+        .bind(n)
+        .bind(base)
+        .fetch_optional(pool)
+        .await?
+        .flatten(),
+        None => None,
+    };
+    let internal_tx_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM traces WHERE instance_id=$1 AND block_number=$2
+         AND canonical AND NOT top_level",
+    )
+    .bind(instance_id)
+    .bind(n)
+    .fetch_one(pool)
+    .await?;
+    let action_row = sqlx::query(
+        "SELECT
+           count(*) FILTER (WHERE created_contract IS NOT NULL) AS creations,
+           count(*) FILTER (WHERE value > 0 AND input_len = 0) AS eth_transfers,
+           count(*) FILTER (WHERE status = 0) AS failed
+         FROM transactions WHERE instance_id=$1 AND block_number=$2 AND canonical",
+    )
+    .bind(instance_id)
+    .bind(n)
+    .fetch_one(pool)
+    .await?;
+    let token_transfer_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_transfers WHERE instance_id=$1 AND block_hash=$2 AND canonical",
+    )
+    .bind(instance_id)
+    .bind(r.get::<Vec<u8>, _>("hash"))
+    .fetch_one(pool)
+    .await?;
+    let approval_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_approvals WHERE instance_id=$1 AND block_hash=$2 AND canonical",
+    )
+    .bind(instance_id)
+    .bind(r.get::<Vec<u8>, _>("hash"))
+    .fetch_one(pool)
+    .await?;
+
     let block = json!({
         "number": r.get::<i64, _>("number"),
         "hash": hashv(&r.get::<Vec<u8>, _>("hash")),
@@ -165,11 +222,26 @@ pub async fn block_detail(
         "withdrawals_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("withdrawals_root").ok().flatten().as_ref()),
         "tx_count": r.get::<i32, _>("tx_count"),
         "canonical": r.get::<bool, _>("canonical"),
+        "burnt_fees": dec(burnt_fees.as_ref()),
+        "tips": dec(tips.as_ref()),
+        "internal_tx_count": internal_tx_count,
+        "actions": {
+            "eth_transfer": action_row.get::<i64, _>("eth_transfers"),
+            "token_transfer": token_transfer_count,
+            "token_approval": approval_count,
+            "contract_creation": action_row.get::<i64, _>("creations"),
+            "failed": action_row.get::<i64, _>("failed"),
+        },
+        "finality": {
+            "status": "not_available",
+            "reason": "the node does not expose safe/finalized as real finality; no finalized badge is shown",
+        },
         "raw": r.get::<Value, _>("raw"),
     });
 
     let txs = sqlx::query(
-        "SELECT hash, from_addr, to_addr, value, tx_type, status, fee, tx_index, created_contract
+        "SELECT hash, from_addr, to_addr, value, tx_type, status, fee, tx_index,
+                created_contract, selector, input_len
          FROM transactions WHERE instance_id = $1 AND block_number = $2 AND canonical
          ORDER BY tx_index",
     )
@@ -177,6 +249,19 @@ pub async fn block_detail(
     .bind(r.get::<i64, _>("number"))
     .fetch_all(pool)
     .await?;
+    let transfer_counts = sqlx::query(
+        "SELECT tx_hash, count(*) AS n FROM token_transfers
+         WHERE instance_id=$1 AND block_hash=$2 AND canonical GROUP BY tx_hash",
+    )
+    .bind(instance_id)
+    .bind(r.get::<Vec<u8>, _>("hash"))
+    .fetch_all(pool)
+    .await?;
+    let mut transfer_counts_by_tx: std::collections::HashMap<Vec<u8>, i64> = Default::default();
+    for row in &transfer_counts {
+        transfer_counts_by_tx.insert(row.get::<Vec<u8>, _>("tx_hash"), row.get::<i64, _>("n"));
+    }
+
     let txs: Vec<Value> = txs
         .iter()
         .map(|t| {
@@ -190,6 +275,20 @@ pub async fn block_detail(
                 "status": t.try_get::<Option<i16>, _>("status").ok().flatten(),
                 "fee": dec(opt_dec(t, "fee").as_ref()),
                 "tx_index": t.get::<i32, _>("tx_index"),
+                // An empty input is a plain value transfer; anything else is
+                // only named when its selector is known, never guessed.
+                "method": if t.try_get::<i32, _>("input_len").unwrap_or(0) == 0 {
+                    Some("transfer")
+                } else {
+                    t.try_get::<Option<Vec<u8>>, _>("selector").ok().flatten()
+                        .filter(|s| s.len() == 4)
+                        .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]))
+                        .map(|e| e.name)
+                },
+                "token_transfer_count": transfer_counts_by_tx
+                    .get(&t.get::<Vec<u8>, _>("hash"))
+                    .copied()
+                    .unwrap_or(0),
             })
         })
         .collect();
@@ -291,6 +390,20 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
     .fetch_optional(pool)
     .await?;
     let Some(r) = row else { return Ok(None) };
+    let method = r
+        .try_get::<Option<Vec<u8>>, _>("selector")
+        .ok()
+        .flatten()
+        .filter(|s| s.len() == 4)
+        .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]))
+        .map(|e| {
+            json!({
+                "name": e.name,
+                "signature": e.signature,
+                "note": e.note,
+            })
+        })
+        .unwrap_or(Value::Null);
     let block_number: i64 = r.get("block_number");
     let block_hash: Vec<u8> = r.get("block_hash");
 
@@ -403,6 +516,49 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
         })
         .collect();
 
+    // A log summary should read like the transfer row: the token's own unit,
+    // not the raw base units. The row is the source of that metadata.
+    let mut log_summaries: std::collections::HashMap<i32, String> = Default::default();
+    for t in &transfer_rows {
+        let idx: i32 = t.get("log_index");
+        let amount: Option<BigDecimal> = opt_dec(t, "amount");
+        let decimals: Option<i32> = t.try_get("decimals").ok().flatten();
+        let symbol: Option<String> = t.try_get::<Option<String>, _>("symbol").ok().flatten();
+        let name: Option<String> = t.try_get::<Option<String>, _>("name").ok().flatten();
+        let standard: String = t.get("standard");
+        if let (Some(amount), Some(decimals)) = (amount, decimals) {
+            let unit = symbol.or(name).unwrap_or(standard);
+            let side = |col: &str| -> String {
+                t.try_get::<Option<Vec<u8>>, _>(col)
+                    .ok()
+                    .flatten()
+                    .and_then(|a| crate::util::addr_opt_hex(Some(alloy_primitives::Address::from_slice(&a))))
+                    .map(|a| format!("{}…{}", &a[..10], &a[a.len() - 4..]))
+                    .unwrap_or_else(|| "—".to_string())
+            };
+            log_summaries.insert(
+                idx,
+                format!(
+                    "{} {} {unit} {} → {}",
+                    t.get::<String, _>("kind"),
+                    crate::util::format_units(&amount, decimals as u32),
+                    side("from_addr"),
+                    side("to_addr")
+                ),
+            );
+        }
+    }
+    let mut decoded_logs = decoded_logs;
+    for row in decoded_logs.iter_mut() {
+        if let Some(idx) = row.get("log_index").and_then(|v| v.as_i64()) {
+            if let Some(summary) = log_summaries.get(&(idx as i32)) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("summary".to_string(), Value::String(summary.clone()));
+                }
+            }
+        }
+    }
+
     let receipt_value = match &receipt {
         Some(r) => json!({
             "status": r.try_get::<Option<i16>, _>("status").ok().flatten(),
@@ -451,6 +607,7 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
             "input": bytes_str(Some(&r.get::<Vec<u8>, _>("input"))),
             "input_len": r.get::<i32, _>("input_len"),
             "selector": bytes_str(r.try_get::<Option<Vec<u8>>, _>("selector").ok().flatten().as_ref()),
+            "method": method,
             "status": status,
             "confirmations": confirmations,
             "canonical": r.get::<bool, _>("canonical"),

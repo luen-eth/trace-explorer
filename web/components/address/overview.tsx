@@ -67,6 +67,18 @@ export async function AddressOverview({ address }: { address: string }) {
           <Field label="Code size">
             <span className="mono">{formatInt(identity.code_len ?? null)} bytes</span>
           </Field>
+          <Field label="Funded by">
+            {data.funded_by?.address ? (
+              <span className="mono">
+                <AddressLink address={data.funded_by.address} />{" "}
+                <span className="muted">
+                  block {formatInt(data.funded_by.block_number ?? null)}
+                </span>
+              </span>
+            ) : (
+              <span className="muted">no inbound native transfer indexed</span>
+            )}
+          </Field>
         </FieldList>
       </section>
 

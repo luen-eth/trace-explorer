@@ -17,7 +17,7 @@ pub async fn address_transactions(
 ) -> Result<Value> {
     let rows = sqlx::query(
         "SELECT hash, block_number, block_hash, tx_index, from_addr, to_addr, created_contract,
-                value, tx_type, status, fee
+                value, tx_type, status, fee, selector, input_len
          FROM transactions
          WHERE instance_id=$1 AND canonical AND (from_addr=$2 OR to_addr=$2)
            AND ($3::bigint IS NULL OR (block_number, tx_index) < ($3, $4))
@@ -47,6 +47,16 @@ pub async fn address_transactions(
                 "type": t.try_get::<Option<i16>, _>("tx_type").ok().flatten(),
                 "status": t.try_get::<Option<i16>, _>("status").ok().flatten(),
                 "fee": dec(opt_dec(t, "fee").as_ref()),
+                "direction": if addr_opt(t.try_get::<Option<Vec<u8>>, _>("from_addr").ok().flatten().as_deref())
+                    == addr(address.as_slice()) { "out" } else { "in" },
+                "method": if t.try_get::<i32, _>("input_len").unwrap_or(0) == 0 {
+                    Some("transfer")
+                } else {
+                    t.try_get::<Option<Vec<u8>>, _>("selector").ok().flatten()
+                        .filter(|s| s.len() == 4)
+                        .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]))
+                        .map(|e| e.name)
+                },
             })
         })
         .collect();
@@ -372,6 +382,34 @@ pub async fn token_detail(
     .bind(address.as_slice())
     .fetch_one(pool)
     .await?;
+    // Derived from indexed transfers only; labelled as derived in the response.
+    let holder_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+           SELECT owner FROM (
+             SELECT to_addr AS owner, amount AS delta FROM token_transfers
+               WHERE instance_id=$1 AND token=$2 AND canonical AND to_addr IS NOT NULL
+             UNION ALL
+             SELECT from_addr AS owner, -amount AS delta FROM token_transfers
+               WHERE instance_id=$1 AND token=$2 AND canonical AND from_addr IS NOT NULL
+           ) x GROUP BY owner HAVING SUM(delta) > 0
+         ) y",
+    )
+    .bind(instance_id)
+    .bind(address.as_slice())
+    .fetch_one(pool)
+    .await?;
+    let transfers_24h: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_transfers tt
+         JOIN blocks b ON b.instance_id = tt.instance_id AND b.hash = tt.block_hash
+         WHERE tt.instance_id=$1 AND tt.token=$2 AND tt.canonical
+           AND b.timestamp >= (
+             SELECT MAX(timestamp) FROM blocks WHERE instance_id=$1 AND canonical
+           ) - 86400",
+    )
+    .bind(instance_id)
+    .bind(address.as_slice())
+    .fetch_one(pool)
+    .await?;
 
     let holders = if matches!(r.get::<String, _>("standard").as_str(), "erc20" | "erc4626" | "wrapped_native") {
         erc20_holders(pool, instance_id, address, 25).await?
@@ -403,6 +441,12 @@ pub async fn token_detail(
             "is_estimate": r.try_get::<Option<i32>, _>("decimals").ok().flatten().is_none(),
         },
         "transfers_count": transfers_count,
+        "holder_count": holder_count,
+        "transfers_24h": transfers_24h,
+        "analytics": {
+            "source": "derived from indexed transfers",
+            "note": "holder count and 24h transfers cover indexed canonical transfers only",
+        },
     })))
 }
 

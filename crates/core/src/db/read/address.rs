@@ -359,6 +359,31 @@ pub async fn address_detail(
     .fetch_one(pool)
     .await?;
 
+    // The first inbound native transfer is the "funded by" relation.
+    let funded = sqlx::query(
+        "SELECT t.from_addr, t.block_number, b.timestamp
+         FROM transactions t
+         LEFT JOIN blocks b ON b.instance_id = t.instance_id AND b.hash = t.block_hash
+         WHERE t.instance_id=$1 AND t.canonical AND t.to_addr=$2 AND t.value > 0
+         ORDER BY t.block_number ASC, t.tx_index ASC LIMIT 1",
+    )
+    .bind(instance_id)
+    .bind(address.as_slice())
+    .fetch_optional(pool)
+    .await?;
+    let funded_by = match funded {
+        Some(f) => {
+            let ts: Option<i64> = f.try_get("timestamp").ok().flatten();
+            json!({
+                "address": addr_opt(f.try_get::<Option<Vec<u8>>, _>("from_addr").ok().flatten().as_deref()),
+                "block_number": f.try_get::<Option<i64>, _>("block_number").ok().flatten(),
+                "timestamp": ts,
+                "iso": ts.map(ts_to_rfc3339),
+            })
+        }
+        None => Value::Null,
+    };
+
     let contract = contract_row(pool, instance_id, address).await?;
     let tokens = token_holdings(pool, instance_id, address).await?;
     let nfts = nft_holdings(pool, instance_id, address).await?;
@@ -381,6 +406,7 @@ pub async fn address_detail(
             "creations": counters.get::<i64, _>("creations"),
             "is_estimate": false,
         },
+        "funded_by": funded_by,
         "contract": contract,
         "tokens": tokens,
         "nfts": nfts,
