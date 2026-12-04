@@ -1,0 +1,180 @@
+/* states ---------------------------------------------------------------- */
+
+.state-box {
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+}
+
+.state-empty {
+  border-left-color: var(--border-strong);
+}
+
+.state-indexed {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 45%, var(--surface));
+}
+
+.state-error {
+  border-left-color: var(--bad);
+  background: color-mix(in srgb, var(--bad-soft) 40%, var(--surface));
+}
+
+.state-title {
+  font-size: 0.9375rem;
+  font-weight: 640;
+}
+
+.state-body {
+  margin-top: 0.3rem;
+  color: var(--text-muted);
+  max-width: 72ch;
+}
+
+.state-detail {
+  margin-top: 0.35rem;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.state-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.75rem;
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.state-meta dt {
+  font-weight: 600;
+}
+
+.state-meta dd {
+  margin: 0;
+}
+
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+/* json / raw ------------------------------------------------------------ */
+
+.json-view {
+  margin-top: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.json-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+
+.json-meta {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+
+.json-body {
+  padding: 0 0.6rem 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.raw-block {
+  margin: 0;
+  max-height: 24rem;
+  overflow: auto;
+  padding: 0.55rem 0.65rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  tab-size: 2;
+}
+
+.raw-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.untrusted {
+  color: var(--warn);
+}
+
+/* skeleton -------------------------------------------------------------- */
+
+.skeleton-table {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* Match a real data-table row (padding + line box) so replacing the
+     fallback with content does not shift the page. */
+  min-height: 1.75rem;
+  padding: 0.35rem 0.55rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.skeleton-cell {
+  height: 0.8rem;
+  width: 4rem;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--surface-2), var(--border), var(--surface-2));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.skeleton-cell-wide {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  /* Reserve the height of a real stat card. */
+  min-height: 4.9rem;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-cell {
+    animation: none;
+  }
+}

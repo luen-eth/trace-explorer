@@ -1,0 +1,177 @@
+// Display formatting for EVM values. All arithmetic uses bigint: nothing here
+// ever calls Number()/parseFloat() on a wei or token amount.
+//
+// Native amounts are shown in wei (grouped decimal digits) because the API does
+// not expose a native symbol or native decimals: the only other rendering is an
+// explicit division by 1e18 labelled as such. Token amounts use the token's own
+// `decimals` and `symbol`; a missing decimals value is shown as unknown, never
+// as 18.
+
+export const MISSING = "—";
+
+export function groupDigits(digits: string): string {
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function isValidDecimal(value: string): boolean {
+  return /^[0-9]+$/.test(value);
+}
+
+/** Group an integer decimal string; returns null when it is not a valid integer. */
+export function formatIntegerString(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || !isValidDecimal(value)) return null;
+  return groupDigits(value);
+}
+
+function isSmall(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** Group a plain (possibly large but JSON-number) count such as `tx_count`. */
+export function formatCount(value: number | null | undefined): string {
+  if (!isSmall(value)) return MISSING;
+  return groupDigits(value.toString(10));
+}
+
+/** Divide a decimal integer string by 10^decimals and trim trailing zeros. */
+export function formatScaled(
+  value: string | null | undefined,
+  decimals: number,
+  maxFractionDigits = 6,
+): string | null {
+  if (typeof value !== "string" || !isValidDecimal(value)) return null;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return null;
+
+  const scale = 10n ** BigInt(decimals);
+  const raw = BigInt(value);
+  const negative = raw < 0n;
+  const absolute = negative ? -raw : raw;
+  const whole = absolute / scale;
+  const fraction = absolute % scale;
+
+  let fractionDigits = fraction.toString(10).padStart(decimals, "0");
+  if (fractionDigits.length > maxFractionDigits) {
+    fractionDigits = fractionDigits.slice(0, maxFractionDigits);
+  }
+  fractionDigits = fractionDigits.replace(/0+$/, "");
+
+  const grouped = groupDigits(whole.toString(10));
+  const body = fractionDigits.length > 0 ? `${grouped}.${fractionDigits}` : grouped;
+  return negative ? `-${body}` : body;
+}
+
+/**
+ * Token amounts: like formatScaled, but an amount whose only digits are past
+ * `maxFractionDigits` (for example 1 wei of an 18-decimals token) is shown in
+ * full instead of being silently rounded to "0.000000".
+ */
+export function formatTokenAmount(
+  value: string | null | undefined,
+  decimals: number,
+  maxFractionDigits = 6,
+): string | null {
+  if (typeof value !== "string" || !isValidDecimal(value)) return null;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return null;
+
+  const full = formatScaled(value, decimals, Math.min(decimals, 24));
+  if (full === null) return null;
+
+  const [whole = "0", fraction = ""] = full.split(".");
+  if (fraction.length <= maxFractionDigits) return full;
+
+  const significant = fraction.search(/[1-9]/);
+  // Nothing significant within the short window: show every digit we have.
+  if (significant === -1 || significant >= maxFractionDigits) {
+    return fraction.length > 18 ? `${whole}.${fraction.slice(0, 18)}` : full;
+  }
+  const trimmed = fraction.slice(0, maxFractionDigits).replace(/0+$/, "");
+  return trimmed.length > 0 ? `${whole}.${trimmed}` : whole;
+}
+
+export function formatWei(value: string | null | undefined): string {
+  const grouped = formatIntegerString(value);
+  return grouped === null ? MISSING : `${grouped} wei`;
+}
+
+/** Wei rendered as gwei (10^9 wei), a unit that is not a chain assumption. */
+export function formatGwei(value: string | null | undefined): string | null {
+  const scaled = formatScaled(value, 9, 9);
+  return scaled === null ? null : `${scaled} gwei`;
+}
+
+/** Wei divided by 1e18, explicitly labelled so no unit is implied. */
+export function formatEther18(value: string | null | undefined): string | null {
+  const scaled = formatScaled(value, 18, 8);
+  return scaled === null ? null : `${scaled} × 10⁻¹⁸`;
+}
+
+export function formatPercent(value: number | null | undefined): string {
+  if (!isSmall(value)) return MISSING;
+  const rounded = Math.round(value * 100) / 100;
+  return `${rounded.toString(10)}%`;
+}
+
+/** Deterministic UTC timestamp: avoids locale/hydration differences. */
+export function formatTimestamp(
+  timestamp: number | null | undefined,
+  iso?: string | null,
+): string {
+  const parsed = isSmall(timestamp) ? new Date(timestamp * 1000) : parseIso(iso);
+  if (parsed === null || Number.isNaN(parsed.getTime())) return MISSING;
+  return formatUtcDate(parsed);
+}
+
+function parseIso(iso: string | null | undefined): Date | null {
+  if (typeof iso !== "string" || iso.length === 0) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatUtcDate(date: Date): string {
+  const pad = (n: number, width = 2) => n.toString(10).padStart(width, "0");
+  return (
+    `${date.getUTCFullYear().toString(10)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}` +
+    ` ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`
+  );
+}
+
+export function formatBytes(value: string | null | undefined): string {
+  const grouped = formatIntegerString(value);
+  return grouped === null ? MISSING : `${grouped} bytes`;
+}
+
+export function formatInt(value: number | null | undefined): string {
+  return isSmall(value) ? groupDigits(Math.trunc(value).toString(10)) : MISSING;
+}
+
+/** `gasUsed × effectiveGasPrice` fee display, with the formula kept visible. */
+export function formatFeeBreakdown(
+  gasUsed: string | null | undefined,
+  effectiveGasPrice: string | null | undefined,
+): { product: string; formula: string } {
+  const used = typeof gasUsed === "string" && isValidDecimal(gasUsed) ? BigInt(gasUsed) : null;
+  const price =
+    typeof effectiveGasPrice === "string" && isValidDecimal(effectiveGasPrice)
+      ? BigInt(effectiveGasPrice)
+      : null;
+
+  if (used === null || price === null) {
+    return { product: MISSING, formula: `${formatWei(gasUsed)} × ${formatWei(effectiveGasPrice)}` };
+  }
+
+  const product = used * price;
+  return {
+    product: `${formatWei(product.toString(10))} (${formatGwei(product.toString(10)) ?? MISSING})`,
+    formula: `${formatWei(gasUsed)} × ${formatWei(effectiveGasPrice)}`,
+  };
+}
+
+/** "1 row on this page" / "25 rows on this page". */
+export function rowsLabel(count: number): string {
+  return `${count} ${count === 1 ? "row" : "rows"} on this page`;
+}
+
+export function percentageOf(part: number | null, whole: number | null): number | null {
+  if (!isSmall(part) || !isSmall(whole) || whole === 0) return null;
+  return (part / whole) * 100;
+}

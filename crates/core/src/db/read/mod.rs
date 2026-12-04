@@ -1,0 +1,779 @@
+use alloy_primitives::B256;
+use anyhow::Result;
+use bigdecimal::BigDecimal;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+
+use crate::db::{chain, ingest};
+use crate::util::*;
+
+pub mod address;
+pub mod tokens;
+
+pub(crate) fn addr(b: &[u8]) -> Value {
+    util_addr(b)
+}
+
+pub(crate) fn util_addr(b: &[u8]) -> Value {
+    if b.len() == 20 {
+        Value::String(alloy_primitives::Address::from_slice(b).to_checksum(None))
+    } else {
+        Value::Null
+    }
+}
+
+pub(crate) fn hashv(b: &[u8]) -> Value {
+    if b.len() == 32 {
+        Value::String(format!("0x{}", hex::encode(b)))
+    } else {
+        Value::Null
+    }
+}
+
+pub(crate) fn hashv_opt(b: Option<&[u8]>) -> Value {
+    b.map(hashv).unwrap_or(Value::Null)
+}
+
+pub(crate) fn addr_opt(b: Option<&[u8]>) -> Value {
+    b.map(util_addr).unwrap_or(Value::Null)
+}
+
+pub(crate) fn dec(v: Option<&BigDecimal>) -> Value {
+    match v {
+        Some(d) => Value::String(crate::util::plain_dec(d)),
+        None => Value::Null,
+    }
+}
+
+pub(crate) fn dec_hex(v: Option<&BigDecimal>) -> Value {
+    match v.and_then(|d| dec_to_u256(d).ok()) {
+        Some(u) => Value::String(format!("0x{u:x}")),
+        None => Value::Null,
+    }
+}
+
+pub(crate) fn bytes_str(v: Option<&Vec<u8>>) -> Value {
+    match v {
+        Some(b) => Value::String(format!("0x{}", hex::encode(b))),
+        None => Value::Null,
+    }
+}
+
+fn opt_dec(row: &sqlx::postgres::PgRow, column: &str) -> Option<BigDecimal> {
+    row.try_get::<Option<BigDecimal>, _>(column).ok().flatten()
+}
+
+pub fn cursor_of(block: i64, index: i64) -> String {
+    format!("{block}:{index}")
+}
+
+pub fn parse_cursor(cursor: &str) -> Option<(i64, i64)> {
+    let (a, b) = cursor.split_once(':')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+pub async fn list_blocks(
+    pool: &PgPool,
+    instance_id: i64,
+    limit: i64,
+    cursor: Option<i64>,
+) -> Result<Value> {
+    let rows = sqlx::query(
+        "SELECT number, hash, parent_hash, timestamp, tx_count, gas_used, gas_limit, base_fee, miner, canonical
+         FROM blocks
+         WHERE instance_id = $1 AND canonical AND ($2::bigint IS NULL OR number < $2)
+         ORDER BY number DESC LIMIT $3",
+    )
+    .bind(instance_id)
+    .bind(cursor)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let items: Vec<Value> = rows
+        .iter()
+        .take(limit as usize)
+        .map(|r| {
+            let ts: i64 = r.get("timestamp");
+            json!({
+                "number": r.get::<i64, _>("number"),
+                "hash": hashv(&r.get::<Vec<u8>, _>("hash")),
+                "parent_hash": hashv_opt(r.try_get::<Option<Vec<u8>>, _>("parent_hash").ok().flatten().as_deref()),
+                "timestamp": ts,
+                "iso": ts_to_rfc3339(ts),
+                "tx_count": r.get::<i32, _>("tx_count"),
+                "gas_used": dec(opt_dec(r, "gas_used").as_ref()),
+                "gas_limit": dec(opt_dec(r, "gas_limit").as_ref()),
+                "base_fee": dec(opt_dec(r, "base_fee").as_ref()),
+                "miner": addr_opt(r.try_get::<Option<Vec<u8>>, _>("miner").ok().flatten().as_deref()),
+                "canonical": r.get::<bool, _>("canonical"),
+            })
+        })
+        .collect();
+
+    let next_cursor = items.last().and_then(|v| v.get("number")).and_then(|n| n.as_i64());
+    Ok(json!({
+        "items": items,
+        "next_cursor": next_cursor.map(|n| n.to_string()).filter(|_| has_more),
+        "has_more": has_more,
+    }))
+}
+
+pub async fn block_detail(
+    pool: &PgPool,
+    instance_id: i64,
+    number: Option<i64>,
+    hash: Option<&B256>,
+) -> Result<Option<Value>> {
+    let row = sqlx::query(
+        "SELECT * FROM blocks WHERE instance_id = $1 AND canonical
+         AND (($2::bigint IS NOT NULL AND number = $2) OR ($3::bytea IS NOT NULL AND hash = $3))
+         LIMIT 1",
+    )
+    .bind(instance_id)
+    .bind(number)
+    .bind(hash.map(|h| h.as_slice().to_vec()))
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+
+    let ts: i64 = r.get("timestamp");
+    let block = json!({
+        "number": r.get::<i64, _>("number"),
+        "hash": hashv(&r.get::<Vec<u8>, _>("hash")),
+        "parent_hash": hashv(&r.get::<Vec<u8>, _>("parent_hash")),
+        "timestamp": ts,
+        "iso": ts_to_rfc3339(ts),
+        "miner": addr_opt(r.try_get::<Option<Vec<u8>>, _>("miner").ok().flatten().as_deref()),
+        "gas_limit": dec(opt_dec(&r, "gas_limit").as_ref()),
+        "gas_used": dec(opt_dec(&r, "gas_used").as_ref()),
+        "base_fee": dec(opt_dec(&r, "base_fee").as_ref()),
+        "difficulty": dec(opt_dec(&r, "difficulty").as_ref()),
+        "total_difficulty": dec(opt_dec(&r, "total_difficulty").as_ref()),
+        "size": dec(opt_dec(&r, "size").as_ref()),
+        "state_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("state_root").ok().flatten().as_ref()),
+        "transactions_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("transactions_root").ok().flatten().as_ref()),
+        "receipts_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("receipts_root").ok().flatten().as_ref()),
+        "logs_bloom": bytes_str(r.try_get::<Option<Vec<u8>>, _>("logs_bloom").ok().flatten().as_ref()),
+        "extra_data": bytes_str(r.try_get::<Option<Vec<u8>>, _>("extra_data").ok().flatten().as_ref()),
+        "mix_hash": bytes_str(r.try_get::<Option<Vec<u8>>, _>("mix_hash").ok().flatten().as_ref()),
+        "nonce": bytes_str(r.try_get::<Option<Vec<u8>>, _>("block_nonce").ok().flatten().as_ref()),
+        "sha3_uncles": bytes_str(r.try_get::<Option<Vec<u8>>, _>("sha3_uncles").ok().flatten().as_ref()),
+        "blob_gas_used": dec(opt_dec(&r, "blob_gas_used").as_ref()),
+        "excess_blob_gas": dec(opt_dec(&r, "excess_blob_gas").as_ref()),
+        "withdrawals_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("withdrawals_root").ok().flatten().as_ref()),
+        "tx_count": r.get::<i32, _>("tx_count"),
+        "canonical": r.get::<bool, _>("canonical"),
+        "raw": r.get::<Value, _>("raw"),
+    });
+
+    let txs = sqlx::query(
+        "SELECT hash, from_addr, to_addr, value, tx_type, status, fee, tx_index, created_contract
+         FROM transactions WHERE instance_id = $1 AND block_number = $2 AND canonical
+         ORDER BY tx_index",
+    )
+    .bind(instance_id)
+    .bind(r.get::<i64, _>("number"))
+    .fetch_all(pool)
+    .await?;
+    let txs: Vec<Value> = txs
+        .iter()
+        .map(|t| {
+            json!({
+                "hash": hashv(&t.get::<Vec<u8>, _>("hash")),
+                "from": addr(&t.get::<Vec<u8>, _>("from_addr")),
+                "to": addr_opt(t.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+                "created_contract": addr_opt(t.try_get::<Option<Vec<u8>>, _>("created_contract").ok().flatten().as_deref()),
+                "value": dec(opt_dec(t, "value").as_ref()),
+                "type": t.try_get::<Option<i16>, _>("tx_type").ok().flatten(),
+                "status": t.try_get::<Option<i16>, _>("status").ok().flatten(),
+                "fee": dec(opt_dec(t, "fee").as_ref()),
+                "tx_index": t.get::<i32, _>("tx_index"),
+            })
+        })
+        .collect();
+
+    let n: i64 = r.get("number");
+    let prev = sqlx::query(
+        "SELECT number, hash FROM blocks WHERE instance_id = $1 AND canonical AND number = $2",
+    )
+    .bind(instance_id)
+    .bind(n - 1)
+    .fetch_optional(pool)
+    .await?;
+    let next = sqlx::query(
+        "SELECT number, hash FROM blocks WHERE instance_id = $1 AND canonical AND number = $2",
+    )
+    .bind(instance_id)
+    .bind(n + 1)
+    .fetch_optional(pool)
+    .await?;
+    let neighbor = |row: Option<sqlx::postgres::PgRow>| {
+        row.map(|r| {
+            json!({"number": r.get::<i64, _>("number"), "hash": hashv(&r.get::<Vec<u8>, _>("hash"))})
+        })
+        .unwrap_or(Value::Null)
+    };
+
+    Ok(Some(json!({
+        "block": block,
+        "transactions": txs,
+        "neighbors": {"prev": neighbor(prev), "next": neighbor(next)},
+    })))
+}
+
+pub async fn list_transactions(
+    pool: &PgPool,
+    instance_id: i64,
+    limit: i64,
+    cursor: Option<(i64, i64)>,
+) -> Result<Value> {
+    let rows = sqlx::query(
+        "SELECT t.hash, t.block_number, t.block_hash, t.tx_index, t.from_addr, t.to_addr,
+                t.created_contract, t.value, t.tx_type, t.status, t.fee, t.canonical,
+                b.timestamp AS block_timestamp
+         FROM transactions t
+         LEFT JOIN blocks b
+           ON b.instance_id = t.instance_id AND b.hash = t.block_hash
+         WHERE t.instance_id = $1 AND t.canonical
+           AND ($2::bigint IS NULL OR (block_number, tx_index) < ($2, $3))
+         ORDER BY block_number DESC, tx_index DESC LIMIT $4",
+    )
+    .bind(instance_id)
+    .bind(cursor.map(|c| c.0))
+    .bind(cursor.map(|c| c.1))
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let items: Vec<Value> = rows
+        .iter()
+        .take(limit as usize)
+        .map(|t| {
+            json!({
+                "hash": hashv(&t.get::<Vec<u8>, _>("hash")),
+                "block_number": t.get::<i64, _>("block_number"),
+                "block_hash": hashv(&t.get::<Vec<u8>, _>("block_hash")),
+                "tx_index": t.get::<i32, _>("tx_index"),
+                "from": addr(&t.get::<Vec<u8>, _>("from_addr")),
+                "to": addr_opt(t.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+                "created_contract": addr_opt(t.try_get::<Option<Vec<u8>>, _>("created_contract").ok().flatten().as_deref()),
+                "value": dec(opt_dec(t, "value").as_ref()),
+                "type": t.try_get::<Option<i16>, _>("tx_type").ok().flatten(),
+                "status": t.try_get::<Option<i16>, _>("status").ok().flatten(),
+                "fee": dec(opt_dec(t, "fee").as_ref()),
+                "timestamp": t.try_get::<Option<i64>, _>("block_timestamp").ok().flatten(),
+                "iso": t.try_get::<Option<i64>, _>("block_timestamp").ok().flatten().map(ts_to_rfc3339),
+            })
+        })
+        .collect();
+    let next_cursor = if has_more {
+        items.last().map(|v| {
+            cursor_of(
+                v.get("block_number").and_then(|n| n.as_i64()).unwrap_or(0),
+                v.get("tx_index").and_then(|n| n.as_i64()).unwrap_or(0),
+            )
+        })
+    } else {
+        None
+    };
+    Ok(json!({"items": items, "next_cursor": next_cursor, "has_more": has_more}))
+}
+
+pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<Option<Value>> {
+    let row = sqlx::query(
+        "SELECT * FROM transactions WHERE instance_id = $1 AND hash = $2
+         ORDER BY canonical DESC, block_number DESC LIMIT 1",
+    )
+    .bind(instance_id)
+    .bind(hash.as_slice())
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let block_number: i64 = r.get("block_number");
+    let block_hash: Vec<u8> = r.get("block_hash");
+
+    let receipt = sqlx::query(
+        "SELECT status, gas_used, effective_gas_price, contract_address, logs_bloom, raw
+         FROM receipts WHERE instance_id = $1 AND tx_hash = $2 AND block_hash = $3",
+    )
+    .bind(instance_id)
+    .bind(hash.as_slice())
+    .bind(&block_hash)
+    .fetch_optional(pool)
+    .await?;
+
+    let occurrence_rows = sqlx::query(
+        "SELECT block_number, block_hash, canonical FROM transactions
+         WHERE instance_id = $1 AND hash = $2 ORDER BY block_number DESC",
+    )
+    .bind(instance_id)
+    .bind(hash.as_slice())
+    .fetch_all(pool)
+    .await?;
+    let occurrences: Vec<Value> = occurrence_rows
+        .iter()
+        .map(|o| {
+            json!({
+                "block_number": o.get::<i64, _>("block_number"),
+                "block_hash": hashv(&o.get::<Vec<u8>, _>("block_hash")),
+                "canonical": o.get::<bool, _>("canonical"),
+            })
+        })
+        .collect();
+
+    let log_rows = sqlx::query(
+        "SELECT log_index, address, topic0, topic1, topic2, topic3, topic_count, data, raw
+         FROM logs WHERE instance_id = $1 AND tx_hash = $2 AND block_hash = $3
+         ORDER BY log_index",
+    )
+    .bind(instance_id)
+    .bind(hash.as_slice())
+    .bind(&block_hash)
+    .fetch_all(pool)
+    .await?;
+
+    let log_values: Vec<crate::types::LogData> = log_rows
+        .iter()
+        .filter_map(|l| crate::types::LogData::parse(&l.get::<Value, _>("raw")).ok())
+        .collect();
+    let hints = address::token_hints(pool, instance_id, &log_values).await?;
+    let decoded_logs: Vec<Value> = log_values
+        .iter()
+        .map(|l| {
+            let d = crate::decode::decode_log(l, &hints);
+            json!({
+                "log_index": l.log_index,
+                "address": util_addr(l.address.as_slice()),
+                "topics": l.topics.iter().map(|t| format!("0x{}", hex::encode(t.as_slice()))).collect::<Vec<_>>(),
+                "data": format!("0x{}", hex::encode(&l.data)),
+                "summary": d.summary,
+                "standard": d.standard.map(|s| s.as_str()),
+            })
+        })
+        .collect();
+
+    let trace_result = crate::db::read::address::load_trace(
+        pool,
+        instance_id,
+        hash,
+        &B256::from_slice(&block_hash),
+    )
+    .await?;
+
+    let transfer_rows = sqlx::query(
+        "SELECT standard, kind, token, from_addr, to_addr, amount, token_id, operator,
+                batch_index, log_index
+         FROM token_transfers WHERE instance_id = $1 AND tx_hash = $2 AND block_hash = $3
+         ORDER BY log_index, batch_index",
+    )
+    .bind(instance_id)
+    .bind(hash.as_slice())
+    .bind(&block_hash)
+    .fetch_all(pool)
+    .await?;
+    let transfers: Vec<Value> = transfer_rows
+        .iter()
+        .map(|t| {
+            json!({
+                "standard": t.get::<String, _>("standard"),
+                "kind": t.get::<String, _>("kind"),
+                "token": addr(&t.get::<Vec<u8>, _>("token")),
+                "from": addr_opt(t.try_get::<Option<Vec<u8>>, _>("from_addr").ok().flatten().as_deref()),
+                "to": addr_opt(t.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+                "amount": dec(opt_dec(t, "amount").as_ref()),
+                "token_id": dec(opt_dec(t, "token_id").as_ref()),
+                "operator": addr_opt(t.try_get::<Option<Vec<u8>>, _>("operator").ok().flatten().as_deref()),
+                "batch_index": t.get::<i32, _>("batch_index"),
+            })
+        })
+        .collect();
+
+    let receipt_value = match &receipt {
+        Some(r) => json!({
+            "status": r.try_get::<Option<i16>, _>("status").ok().flatten(),
+            "gas_used": dec(opt_dec(r, "gas_used").as_ref()),
+            "effective_gas_price": dec(opt_dec(r, "effective_gas_price").as_ref()),
+            "contract_address": addr_opt(r.try_get::<Option<Vec<u8>>, _>("contract_address").ok().flatten().as_deref()),
+            "logs_count": log_values.len(),
+            "raw": r.get::<Value, _>("raw"),
+        }),
+        None => Value::Null,
+    };
+
+    let gas_used = opt_dec(&r, "gas_used");
+    let effective = opt_dec(&r, "effective_gas_price");
+    let status = r.try_get::<Option<i16>, _>("status").ok().flatten();
+    let head = chain::active_instance(pool).await?;
+    let head_number = head.as_ref().and_then(|i| i.head_number).unwrap_or(block_number);
+    let confirmations = (head_number - block_number).max(0);
+
+    Ok(Some(json!({
+        "transaction": {
+            "hash": hashv(&r.get::<Vec<u8>, _>("hash")),
+            "block_number": block_number,
+            "block_hash": hashv(&block_hash),
+            "tx_index": r.get::<i32, _>("tx_index"),
+            "from": addr(&r.get::<Vec<u8>, _>("from_addr")),
+            "to": addr_opt(r.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+            "created_contract": addr_opt(r.try_get::<Option<Vec<u8>>, _>("created_contract").ok().flatten().as_deref()),
+            "value": dec(opt_dec(&r, "value").as_ref()),
+            "value_hex": dec_hex(opt_dec(&r, "value").as_ref()),
+            "nonce": dec(opt_dec(&r, "nonce").as_ref()),
+            "type": r.try_get::<Option<i16>, _>("tx_type").ok().flatten(),
+            "gas_limit": dec(opt_dec(&r, "gas_limit").as_ref()),
+            "gas_used": dec(gas_used.as_ref()),
+            "gas_price": dec(opt_dec(&r, "gas_price").as_ref()),
+            "max_fee_per_gas": dec(opt_dec(&r, "max_fee_per_gas").as_ref()),
+            "max_priority_fee_per_gas": dec(opt_dec(&r, "max_priority_fee_per_gas").as_ref()),
+            "effective_gas_price": dec(effective.as_ref()),
+            "fee": dec(opt_dec(&r, "fee").as_ref()),
+            "fee_breakdown": {
+                "gas_used": dec(gas_used.as_ref()),
+                "effective_gas_price": dec(effective.as_ref()),
+                "formula": "gasUsed × effectiveGasPrice",
+                "blob_fee": dec(opt_dec(&r, "blob_gas_price").as_ref()),
+            },
+            "input": bytes_str(Some(&r.get::<Vec<u8>, _>("input"))),
+            "input_len": r.get::<i32, _>("input_len"),
+            "selector": bytes_str(r.try_get::<Option<Vec<u8>>, _>("selector").ok().flatten().as_ref()),
+            "status": status,
+            "confirmations": confirmations,
+            "canonical": r.get::<bool, _>("canonical"),
+            "access_list": r.try_get::<Option<Value>, _>("access_list").ok().flatten(),
+            "signature": r.try_get::<Option<Value>, _>("signature").ok().flatten(),
+            "authorization_list": r.try_get::<Option<Value>, _>("authorization_list").ok().flatten(),
+            "blob_versioned_hashes": r.try_get::<Option<Value>, _>("blob_versioned_hashes").ok().flatten(),
+            "reverted_reason": r.try_get::<Option<String>, _>("reverted_reason").ok().flatten(),
+            "raw": r.get::<Value, _>("raw"),
+        },
+        "receipt": receipt_value,
+        "occurrences": occurrences,
+        "logs": decoded_logs,
+        "trace": trace_result,
+        "token_transfers": transfers,
+    })))
+}
+
+pub async fn search(pool: &PgPool, instance_id: i64, q: &str) -> Result<Value> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Ok(json!({"query": q, "kind": "empty", "results": []}));
+    }
+    let mut results: Vec<Value> = Vec::new();
+
+    if is_address_string(q) {
+        if let Some(a) = parse_address(q) {
+            let row = sqlx::query("SELECT is_contract FROM addresses WHERE instance_id=$1 AND address=$2")
+                .bind(instance_id)
+                .bind(a.as_slice())
+                .fetch_optional(pool)
+                .await?;
+            results.push(json!({
+                "type": "address",
+                "address": util_addr(a.as_slice()),
+                "is_contract": row.map(|r| r.get::<bool, _>("is_contract")).unwrap_or(false),
+            }));
+        }
+    }
+
+    if is_hash_string(q) {
+        if let Some(h) = parse_b256(q) {
+            let tx = sqlx::query(
+                "SELECT block_number FROM transactions WHERE instance_id=$1 AND hash=$2
+                 ORDER BY canonical DESC, block_number DESC LIMIT 1",
+            )
+            .bind(instance_id)
+            .bind(h.as_slice())
+            .fetch_optional(pool)
+            .await?;
+            if let Some(t) = tx {
+                results.push(json!({
+                    "type": "transaction",
+                    "hash": format!("0x{}", hex::encode(h.as_slice())),
+                    "block_number": t.get::<i64, _>("block_number"),
+                }));
+            }
+            let block = sqlx::query(
+                "SELECT number FROM blocks WHERE instance_id=$1 AND hash=$2 AND canonical LIMIT 1",
+            )
+            .bind(instance_id)
+            .bind(h.as_slice())
+            .fetch_optional(pool)
+            .await?;
+            if let Some(b) = block {
+                results.push(json!({
+                    "type": "block",
+                    "number": b.get::<i64, _>("number"),
+                    "hash": format!("0x{}", hex::encode(h.as_slice())),
+                }));
+            }
+        }
+    }
+
+    if let Some(n) = parse_block_id(q) {
+        let block = sqlx::query(
+            "SELECT number, hash FROM blocks WHERE instance_id=$1 AND number=$2 AND canonical LIMIT 1",
+        )
+        .bind(instance_id)
+        .bind(n as i64)
+        .fetch_optional(pool)
+        .await?;
+        if let Some(b) = block {
+            results.push(json!({
+                "type": "block",
+                "number": b.get::<i64, _>("number"),
+                "hash": hashv(&b.get::<Vec<u8>, _>("hash")),
+            }));
+        }
+    }
+
+    if q.len() >= 2 && q.len() <= 64 {
+        let tokens = sqlx::query(
+            "SELECT address, standard, name, symbol FROM token_contracts
+             WHERE instance_id=$1 AND (lower(symbol) = lower($2) OR lower(name) = lower($2))
+             ORDER BY address LIMIT 10",
+        )
+        .bind(instance_id)
+        .bind(q)
+        .fetch_all(pool)
+        .await?;
+        for t in tokens {
+            results.push(json!({
+                "type": "token",
+                "address": addr(&t.get::<Vec<u8>, _>("address")),
+                "symbol": t.try_get::<Option<String>, _>("symbol").ok().flatten(),
+                "name": t.try_get::<Option<String>, _>("name").ok().flatten(),
+                "standard": t.get::<String, _>("standard"),
+            }));
+        }
+    }
+
+    let kind = if results.len() == 1 {
+        results[0].get("type").and_then(|v| v.as_str()).unwrap_or("unknown")
+    } else if results.is_empty() {
+        "none"
+    } else {
+        "ambiguous"
+    };
+    Ok(json!({"query": q, "kind": kind, "results": results}))
+}
+
+/// Aggregate counters are marked as estimates because they are maintained from
+/// indexed data, not from a chain-wide scan of every address.
+pub async fn stats(pool: &PgPool, instance_id: i64) -> Result<Value> {
+    let blocks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let txs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM transactions WHERE instance_id=$1 AND canonical",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let transfers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_transfers WHERE instance_id=$1 AND canonical",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let contracts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM contracts WHERE instance_id=$1 AND creation_block IS NOT NULL",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let addresses: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM addresses WHERE instance_id=$1",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let tokens: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_contracts WHERE instance_id=$1",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(json!({
+        "blocks": blocks,
+        "transactions": txs,
+        "transfers": transfers,
+        "contracts": contracts,
+        "addresses": addresses,
+        "tokens": tokens,
+        "is_estimate": true,
+        "note": "counts cover indexed canonical data, not a full chain scan",
+    }))
+}
+
+pub async fn queues(pool: &PgPool, instance_id: i64) -> Result<Value> {
+    let row = sqlx::query(
+        "SELECT
+           count(*) FILTER (WHERE status = 'pending') AS pending,
+           count(*) FILTER (WHERE status = 'failed') AS failed,
+           count(*) FILTER (WHERE status = 'running') AS running,
+           count(*) FILTER (WHERE status = 'done') AS done
+         FROM index_jobs WHERE instance_id=$1",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?;
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM index_jobs WHERE instance_id=$1 AND last_error IS NOT NULL
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(instance_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(json!({
+        "jobs_pending": row.get::<i64, _>("pending"),
+        "jobs_failed": row.get::<i64, _>("failed"),
+        "jobs_running": row.get::<i64, _>("running"),
+        "jobs_done": row.get::<i64, _>("done"),
+        "last_error": last_error,
+    }))
+}
+
+pub async fn capabilities(pool: &PgPool, instance_id: i64) -> Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT method, variant, status, detail, probed_at FROM rpc_capabilities
+         WHERE instance_id=$1 ORDER BY method, variant",
+    )
+    .bind(instance_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            json!({
+                "method": r.get::<String, _>("method"),
+                "variant": r.get::<String, _>("variant"),
+                "status": r.get::<String, _>("status"),
+                "detail": r.try_get::<Option<String>, _>("detail").ok().flatten(),
+                "probed_at": r.try_get::<chrono::DateTime<chrono::Utc>, _>("probed_at")
+                    .map(|d| d.to_rfc3339())
+                    .ok(),
+            })
+        })
+        .collect())
+}
+
+pub async fn coverage(pool: &PgPool, instance_id: i64) -> Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT kind, as_of_block, complete_through, pending, failed, supported, detail, updated_at
+         FROM enrichment_coverage WHERE instance_id=$1 ORDER BY kind",
+    )
+    .bind(instance_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            json!({
+                "kind": r.get::<String, _>("kind"),
+                "as_of_block": r.get::<i64, _>("as_of_block"),
+                "complete_through": r.get::<i64, _>("complete_through"),
+                "pending": r.get::<i64, _>("pending"),
+                "failed": r.get::<i64, _>("failed"),
+                "supported": r.get::<String, _>("supported"),
+                "detail": r.try_get::<Option<String>, _>("detail").ok().flatten(),
+            })
+        })
+        .collect())
+}
+
+pub async fn status(pool: &PgPool, instance_id: i64) -> Result<Value> {
+    let inst = chain::load_instance(pool, instance_id).await?;
+    let head = inst
+        .head_number
+        .map(|n| (n as u64, inst.head_hash.clone().map(|h| B256::from_slice(&h))))
+        .unwrap_or((0, None));
+    let checkpoint = ingest::checkpoint(pool, instance_id, "head").await?;
+    let indexed_number = checkpoint.map(|c| c.0).unwrap_or(0);
+    let indexed_hash = checkpoint.map(|c| c.1);
+
+    let head_timestamp = tokens::head_timestamp(pool, instance_id, indexed_number as i64)
+        .await?
+        .unwrap_or(0);
+
+    let stats = stats(pool, instance_id).await?;
+    let queues = queues(pool, instance_id).await?;
+    let capabilities = capabilities(pool, instance_id).await?;
+    let coverage = coverage(pool, instance_id).await?;
+
+    let start = inst.start_block.max(0) as u64;
+    let target = head.0.max(start);
+    let done = indexed_number.saturating_sub(start);
+    let total = (target - start) + 1;
+    let progress = if total == 0 {
+        100.0
+    } else {
+        (done as f64 / total as f64 * 100.0).min(100.0)
+    };
+    let synced = indexed_number >= head.0;
+
+    let supported = capabilities.iter().filter(|c| c["status"] == "supported").count();
+    let unsupported = capabilities.iter().filter(|c| c["status"] == "unsupported").count();
+    let unknown = capabilities.iter().filter(|c| c["status"] == "unknown").count();
+
+    Ok(json!({
+        "chain": {
+            "label": inst.label,
+            "chain_id": inst.chain_id,
+            "network_id": inst.network_id,
+            "genesis_hash": format!("0x{}", hex::encode(inst.genesis_hash.as_slice())),
+            "client_version": inst.client_version,
+            "instance_id": inst.id,
+            "reset_count": inst.reset_count,
+            "epoch": inst.epoch,
+        },
+        "head": {
+            "number": head.0,
+            "hash": head.1.map(|h| format!("0x{}", hex::encode(h.as_slice()))),
+            "timestamp": head_timestamp,
+            "iso": ts_to_rfc3339(head_timestamp),
+        },
+        "indexed": {
+            "number": indexed_number,
+            "hash": indexed_hash.map(|h| format!("0x{}", hex::encode(h.as_slice()))),
+            "synced": synced,
+            "lag": head.0.saturating_sub(indexed_number),
+        },
+        "canonical": {
+            "number": indexed_number,
+            "hash": indexed_hash.map(|h| format!("0x{}", hex::encode(h.as_slice()))),
+        },
+        "sync": {
+            "mode": if synced { "live" } else { "backfill" },
+            "backfill_from": start,
+            "backfill_to": target,
+            "progress_pct": progress,
+        },
+        "coverage": coverage,
+        "capabilities": {
+            "supported": supported,
+            "unsupported": unsupported,
+            "unknown": unknown,
+            "items": capabilities,
+        },
+        "stats": stats,
+        "queues": queues,
+        "confirmation": {"confirmations": 0, "safe": Value::Null, "finalized": Value::Null},
+    }))
+}
+
+pub async fn meta(pool: &PgPool, instance_id: i64) -> Result<Value> {
+    let inst = chain::load_instance(pool, instance_id).await?;
+    let caps = capabilities(pool, instance_id).await?;
+    Ok(json!({
+        "chain_label": inst.label,
+        "chain_id": inst.chain_id,
+        "capabilities": caps,
+    }))
+}

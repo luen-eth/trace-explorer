@@ -1,0 +1,182 @@
+name: evm-explorer-test
+
+# Isolated stack for the real-Ganache test run. It has its own project name,
+# its own volumes and its own Ganache, so it can never touch the development
+# chain or the development database.
+#
+#   docker compose -f docker-compose.test.yml up --build -d
+#   docker compose -f docker-compose.test.yml run --rm fixtures scenario --manifest /manifest/fixtures.json
+
+x-rust: &rust
+  build:
+    context: .
+    dockerfile: docker/rust.Dockerfile
+  image: evm-explorer/rust:${IMAGE_TAG:-test}
+  environment:
+    RUST_LOG: ${RUST_LOG:-info}
+    DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    RPC_HTTP_URL: http://ganache:7545
+    CHAIN_LABEL: test-ganache
+    START_BLOCK: "0"
+    POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-500}
+    FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
+    RPC_BATCH_SIZE: ${RPC_BATCH_SIZE:-20}
+    TRACE_CONCURRENCY: ${TRACE_CONCURRENCY:-2}
+    TRACE_ENABLED: "true"
+    ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
+    REORG_DEPTH: ${REORG_DEPTH:-64}
+    CONFIRMATIONS: "0"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: explorer
+      POSTGRES_PASSWORD: explorer
+      POSTGRES_DB: explorer
+    volumes:
+      - pgdata-test:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${TEST_POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U explorer -d explorer"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  migrate:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ganache:
+    image: trufflesuite/ganache:v7.7.3
+    command:
+      - --server.host=0.0.0.0
+      - --server.port=7545
+      - --chain.chainId=1337
+      - --chain.networkId=5777
+      # Deterministic Ganache test chain: a public fixture phrase, used only by
+      # this isolated network and never for anything of value.
+      - --wallet.deterministic
+      - --wallet.totalAccounts=10
+      - --wallet.defaultBalance=1000
+      - --miner.blockGasLimit=30000000
+      - --miner.blockTime=1
+      - --database.dbPath=/data
+    volumes:
+      - ganache-data-test:/data
+    ports:
+      - "127.0.0.1:${TEST_GANACHE_PORT:-7546}:7545"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - 'const r=require("http").request({host:"127.0.0.1",port:7545,path:"/",method:"POST",headers:{"content-type":"application/json"}},x=>{let d="";x.on("data",c=>d+=c);x.on("end",()=>{try{process.exit(JSON.parse(d).result?0:1)}catch(e){process.exit(1)}})});r.on("error",()=>process.exit(1));r.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"eth_chainId",params:[]}));'
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  backend:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-api"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      RPC_HTTP_URL: http://ganache:7545
+      API_BIND: 0.0.0.0
+      API_PORT: 8080
+      CHAIN_LABEL: test-ganache
+    ports:
+      - "127.0.0.1:${TEST_API_PORT:-8081}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ganache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  indexer:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-indexer"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      RPC_HTTP_URL: http://ganache:7545
+      CHAIN_LABEL: test-ganache
+      START_BLOCK: "0"
+      POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-500}
+      TRACE_ENABLED: "true"
+      TRACE_CONCURRENCY: ${TRACE_CONCURRENCY:-2}
+      ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
+      HEALTH_PORT: 8081
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ganache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: evm-explorer/web:${IMAGE_TAG:-test}
+    environment:
+      BACKEND_URL: http://backend:8080
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${TEST_FRONTEND_PORT:-3001}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  fixtures:
+    <<: *rust
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/explorer-fixtures"]
+    command: ["scenario", "--manifest", "/manifest/fixtures.json"]
+    environment:
+      FIXTURE_RPC_URL: http://ganache:7545
+      RPC_HTTP_URL: http://ganache:7545
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    volumes:
+      - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
+    depends_on:
+      ganache:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata-test:
+  ganache-data-test:

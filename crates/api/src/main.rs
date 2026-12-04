@@ -1,0 +1,647 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use explorer_core::config::Config;
+use explorer_core::db::{self, chain, read};
+use explorer_core::rpc::RpcClient;
+use explorer_core::util::*;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Clone)]
+struct AppState {
+    cfg: Arc<Config>,
+    pool: PgPool,
+    rpc: RpcClient,
+    instance_id: i64,
+    events: broadcast::Sender<Value>,
+}
+
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self { status, code, message: message.into() }
+    }
+    fn not_found(what: &str) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", format!("{what} not found in indexed data"))
+    }
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({"error": {"code": self.code, "message": self.message}})),
+        )
+            .into_response()
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, ApiError>;
+
+fn internal(e: anyhow::Error) -> ApiError {
+    tracing::error!(error = %e, "request failed");
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "internal error")
+}
+
+fn limit_of(q: &HashMap<String, String>) -> i64 {
+    q.get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|v| v.clamp(1, 100))
+        .unwrap_or(25)
+}
+
+fn cursor_of_q(q: &HashMap<String, String>) -> Option<(i64, i64)> {
+    q.get("cursor").and_then(|c| read::parse_cursor(c))
+}
+
+fn block_of_q(q: &HashMap<String, String>) -> Option<u64> {
+    q.get("block").and_then(|b| parse_block_id(b))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn")),
+        )
+        .init();
+
+    let cfg = Arc::new(Config::from_env()?);
+    let pool = db::connect_with_retry(&cfg.database_url, 30).await?;
+    let schema = db::schema_version(&pool).await?;
+    if schema == 0 {
+        return Err(anyhow::anyhow!(
+            "the database has no applied migrations; the `migrate` service must run first"
+        ));
+    }
+    let rpc = RpcClient::new(&cfg)?;
+
+    let instance_id = match chain::active_instance(&pool).await? {
+        Some(inst) => inst.id,
+        None => {
+            // The API can start before the indexer has created the instance.
+            // It waits briefly, then creates it from the node identity.
+            let mut tries = 0;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if let Some(inst) = chain::active_instance(&pool).await? {
+                    break inst.id;
+                }
+                tries += 1;
+                if tries > 20 {
+                    let identity = chain::detect_identity(&rpc)
+                        .await
+                        .context("creating the first chain instance")?;
+                    let inst = chain::ensure_instance(
+                        &pool,
+                        &chain::InstanceSpec {
+                            chain_id: identity.chain_id,
+                            network_id: identity.network_id.clone(),
+                            genesis_hash: identity.genesis_hash,
+                            rpc_url: cfg.rpc_http_url.clone(),
+                            label: cfg.chain_label.clone(),
+                            client_version: identity.client_version.clone(),
+                            start_block: cfg.start_block.unwrap_or(0),
+                        },
+                    )
+                    .await?;
+                    break inst.id;
+                }
+            }
+        }
+    };
+
+    let (events, _) = broadcast::channel::<Value>(512);
+    let state = AppState { cfg: cfg.clone(), pool: pool.clone(), rpc, instance_id, events };
+
+    {
+        let state = state.clone();
+        tokio::spawn(async move { head_watcher(state).await });
+    }
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET])
+        .allow_headers(Any);
+
+    let app = Router::new()
+        .route("/health/live", get(live))
+        .route("/health/ready", get(ready))
+        .route("/api/v1/status", get(status))
+        .route("/api/v1/meta", get(meta))
+        .route("/api/v1/blocks", get(blocks))
+        .route("/api/v1/blocks/{id}", get(block_detail))
+        .route("/api/v1/transactions", get(transactions))
+        .route("/api/v1/transactions/{hash}", get(tx_detail))
+        .route("/api/v1/addresses/{address}", get(address_detail))
+        .route("/api/v1/addresses/{address}/transactions", get(address_transactions))
+        .route("/api/v1/addresses/{address}/internal", get(address_internal))
+        .route("/api/v1/addresses/{address}/token-transfers", get(address_transfers))
+        .route("/api/v1/addresses/{address}/tokens", get(address_tokens))
+        .route("/api/v1/addresses/{address}/nfts", get(address_nfts))
+        .route("/api/v1/addresses/{address}/creations", get(address_creations))
+        .route("/api/v1/addresses/{address}/logs", get(address_logs))
+        .route("/api/v1/tokens", get(tokens))
+        .route("/api/v1/tokens/{address}", get(token_detail))
+        .route("/api/v1/tokens/{address}/transfers", get(token_transfers))
+        .route("/api/v1/tokens/{address}/holders", get(token_holders))
+        .route("/api/v1/tokens/{address}/balance", get(token_balance))
+        .route("/api/v1/nft/{address}", get(nft_collection))
+        .route("/api/v1/nft/{address}/{token_id}", get(nft_token))
+        .route("/api/v1/contracts", get(contracts))
+        .route("/api/v1/contracts/{address}", get(contract_detail))
+        .route("/api/v1/logs", get(logs))
+        .route("/api/v1/search", get(search))
+        .route("/api/v1/events", get(events_stream))
+        .with_state(state)
+        .layer(TraceLayer::new_for_http())
+        .layer(cors);
+
+    let addr = cfg.api_addr();
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .with_context(|| format!("binding {addr}"))?;
+    tracing::info!(address = %addr, "API listening");
+
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            tracing::info!("shutting down API");
+        })
+        .await?;
+    Ok(())
+}
+
+/// Poll the checkpoint and the node head, and publish deltas. Events are
+/// best-effort: the frontend re-reads /status on reconnect.
+async fn head_watcher(state: AppState) {
+    let mut last_indexed: Option<i64> = None;
+    let mut last_head: Option<i64> = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let inst = match chain::load_instance(&state.pool, state.instance_id).await {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+        let indexed = db::ingest::checkpoint(&state.pool, state.instance_id, "head")
+            .await
+            .ok()
+            .flatten();
+        if let Some((number, hash)) = indexed {
+            if last_indexed.map(|n| number as i64) != Some(number as i64) {
+                let is_reorg = last_indexed
+                    .map(|prev| number as i64 <= prev)
+                    .unwrap_or(false);
+                let payload = json!({
+                    "number": number,
+                    "hash": format!("0x{}", hex::encode(hash.as_slice())),
+                });
+                if is_reorg {
+                    let _ = state.events.send(json!({"type": "reorg", "data": payload}));
+                } else {
+                    let _ = state.events.send(json!({"type": "head", "data": payload}));
+                    let _ = state.events.send(json!({"type": "block", "data": payload}));
+                }
+                last_indexed = Some(number as i64);
+            }
+        }
+        if let Some(head) = inst.head_number {
+            if last_head != Some(head) {
+                let _ = state.events.send(json!({
+                    "type": "status",
+                    "data": {"head_number": head, "indexed_number": last_indexed}
+                }));
+                last_head = Some(head);
+            }
+        }
+    }
+}
+
+async fn live() -> Json<Value> {
+    Json(json!({"status": "live"}))
+}
+
+async fn ready(State(s): State<AppState>) -> Response {
+    let db_ok = sqlx::query("SELECT 1").fetch_one(&s.pool).await.is_ok();
+    let instance = chain::load_instance(&s.pool, s.instance_id).await.is_ok();
+    let body = json!({"status": if db_ok && instance { "ready" } else { "not_ready" },
+                      "database": db_ok, "instance": instance});
+    let code = if db_ok && instance { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (code, Json(body)).into_response()
+}
+
+async fn status(State(s): State<AppState>) -> ApiResult<Json<Value>> {
+    read::status(&s.pool, s.instance_id).await.map(Json).map_err(internal)
+}
+
+async fn meta(State(s): State<AppState>) -> ApiResult<Json<Value>> {
+    read::meta(&s.pool, s.instance_id).await.map(Json).map_err(internal)
+}
+
+async fn blocks(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let limit = limit_of(&q);
+    let cursor = q.get("cursor").and_then(|c| c.parse::<i64>().ok());
+    read::list_blocks(&s.pool, s.instance_id, limit, cursor)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn block_detail(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (number, hash) = if let Some(n) = parse_block_id(&id) {
+        (Some(n as i64), None)
+    } else if let Some(h) = parse_b256(&id) {
+        (None, Some(h))
+    } else {
+        return Err(ApiError::bad_request("block id must be a block number or a 32-byte hash"));
+    };
+    read::block_detail(&s.pool, s.instance_id, number, hash.as_ref())
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("block"))
+}
+
+async fn transactions(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let limit = limit_of(&q);
+    read::list_transactions(&s.pool, s.instance_id, limit, cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn tx_detail(State(s): State<AppState>, Path(hash): Path<String>) -> ApiResult<Json<Value>> {
+    let h = parse_b256(&hash)
+        .ok_or_else(|| ApiError::bad_request("transaction hash must be 32 bytes of hex"))?;
+    read::tx_detail(&s.pool, s.instance_id, &h)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("transaction"))
+}
+
+async fn address_detail(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::address::address_detail(&s.pool, Some(&s.rpc), s.instance_id, &a, block_of_q(&q))
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("address"))
+}
+
+async fn address_transactions(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::tokens::address_transactions(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn address_internal(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::tokens::address_internal(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn address_transfers(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::tokens::address_token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn address_tokens(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    let detail = read::address::address_detail(&s.pool, None, s.instance_id, &a, None)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("address"))?;
+    Ok(Json(json!({"items": detail.get("tokens").cloned().unwrap_or(Value::Array(vec![])),
+                    "next_cursor": Value::Null, "has_more": false})))
+}
+
+async fn address_nfts(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    let detail = read::address::address_detail(&s.pool, None, s.instance_id, &a, None)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("address"))?;
+    Ok(Json(json!({"items": detail.get("nfts").cloned().unwrap_or(Value::Array(vec![])),
+                    "next_cursor": Value::Null, "has_more": false})))
+}
+
+async fn address_creations(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::tokens::address_creations(&s.pool, s.instance_id, &a, limit_of(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn address_logs(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
+    read::tokens::address_logs(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn tokens(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    read::tokens::list_tokens(&s.pool, s.instance_id, limit_of(&q), q.get("cursor").cloned())
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn token_detail(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    let mut value = read::tokens::token_detail(&s.pool, s.instance_id, &a)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("token"))?;
+    // An on-chain balanceOf read is offered next to the derived balances and
+    // labelled separately.
+    if let Some(holder) = q.get("holder").and_then(|h| parse_address(h)) {
+        let verified = read::address::erc20_balance(&s.pool, Some(&s.rpc), s.instance_id, &a, &holder)
+            .await
+            .map_err(internal)?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("verified_balance".to_string(), verified);
+        }
+    }
+    Ok(Json(value))
+}
+
+async fn token_transfers(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    read::tokens::token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn token_holders(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    let items = read::tokens::erc20_holders(&s.pool, s.instance_id, &a, limit_of(&q))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({"items": items, "next_cursor": Value::Null, "has_more": false,
+                    "source": "derived from logs"})))
+}
+
+async fn token_balance(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    let holder = q
+        .get("holder")
+        .and_then(|h| parse_address(h))
+        .ok_or_else(|| ApiError::bad_request("holder query parameter is required"))?;
+    read::address::erc20_balance(&s.pool, Some(&s.rpc), s.instance_id, &a, &holder)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn nft_collection(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("collection address must be 20 bytes of hex"))?;
+    read::tokens::nft_collection(&s.pool, s.instance_id, &a, limit_of(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn nft_token(
+    State(s): State<AppState>,
+    Path((address, token_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("collection address must be 20 bytes of hex"))?;
+    let id = parse_block_id(&token_id)
+        .ok_or_else(|| ApiError::bad_request("token id must be a decimal or 0x-hex integer"))?;
+    let mut value = read::tokens::nft_token(&s.pool, s.instance_id, &a, &alloy_primitives::U256::from(id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("token id"))?;
+    // Metadata is fetched only when a token page asks for it, with a size,
+    // timeout and private-address limit, and the result is cached.
+    let standard = value
+        .get("nft")
+        .and_then(|n| n.get("standard"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !standard.is_empty() {
+        let (metadata, state, uri) = read::tokens::ensure_nft_metadata(
+            &s.pool,
+            &s.rpc,
+            s.instance_id,
+            &a,
+            &alloy_primitives::U256::from(id),
+            &standard,
+        )
+        .await
+        .map_err(internal)?;
+        if let Some(nft) = value.get_mut("nft").and_then(|n| n.as_object_mut()) {
+            nft.insert("metadata".to_string(), metadata);
+            nft.insert("metadata_state".to_string(), Value::String(state));
+            if let Some(uri) = uri {
+                nft.insert("token_uri".to_string(), Value::String(uri));
+            }
+        }
+    }
+    Ok(Json(value))
+}
+
+async fn contracts(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let tab = q.get("tab").map(String::as_str).unwrap_or("recent");
+    if !matches!(tab, "recent" | "verified" | "all") {
+        return Err(ApiError::bad_request("tab must be recent, verified or all"));
+    }
+    let cursor = q.get("cursor").and_then(|c| c.parse::<i64>().ok());
+    read::tokens::list_contracts(&s.pool, s.instance_id, tab, limit_of(&q), cursor)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn contract_detail(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("contract address must be 20 bytes of hex"))?;
+    read::tokens::contract_detail(&s.pool, s.instance_id, &a)
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("contract"))
+}
+
+async fn logs(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    if let (Some(from), Some(to)) = (
+        q.get("from_block").and_then(|v| parse_block_id(v)),
+        q.get("to_block").and_then(|v| parse_block_id(v)),
+    ) {
+        if from > to {
+            return Err(ApiError::bad_request("from_block must not be greater than to_block"));
+        }
+    }
+    if q.get("address").is_some() && parse_address(q.get("address").unwrap()).is_none() {
+        return Err(ApiError::bad_request("address filter must be 20 bytes of hex"));
+    }
+    for key in ["topic0", "topic1", "topic2", "topic3"] {
+        if q.get(key).is_some() && parse_b256(q.get(key).unwrap()).is_none() {
+            return Err(ApiError::bad_request(format!("{key} must be 32 bytes of hex")));
+        }
+    }
+    let filter = read::tokens::parse_log_filter(&q);
+    read::tokens::list_logs(&s.pool, s.instance_id, &filter, limit_of(&q))
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+async fn search(
+    State(s): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let query = q.get("q").cloned().unwrap_or_default();
+    read::search(&s.pool, s.instance_id, &query).await.map(Json).map_err(internal)
+}
+
+async fn events_stream(State(s): State<AppState>) -> Sse<impl futures::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let rx = s.events.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| async move {
+        match item {
+            Ok(value) => {
+                let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("message");
+                let data = value.get("data").cloned().unwrap_or(Value::Null);
+                Some(Ok(Event::default().event(kind).data(data.to_string())))
+            }
+            Err(_) => None,
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
+#[allow(dead_code)]
+fn header(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).unwrap_or(HeaderValue::from_static("application/json"))
+}

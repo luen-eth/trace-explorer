@@ -1,0 +1,24 @@
+[package]
+name = "explorer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+alloy-primitives.workspace = true
+reqwest.workspace = true
+sqlx.workspace = true
+futures.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+bigdecimal.workspace = true
+num-bigint.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rand.workspace = true
+tokio-stream.workspace = true
+sha2.workspace = true

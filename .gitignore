@@ -1,0 +1,30 @@
+# Runtime data and secrets
+.env
+.env.*
+!.env.example
+.runtime/
+*.secret
+*.mnemonic
+
+# Rust
+target/
+**/target/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+web/.next/
+web/node_modules/
+web/test-results/
+web/playwright-report/
+
+# Docker / editors / OS
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# Benchmark output
+perf-results.json

@@ -1,0 +1,339 @@
+import "server-only";
+
+import { cache } from "react";
+
+import type {
+  AddressNftHolding,
+  AddressResponse,
+  AddressTab,
+  AddressTokenHolding,
+  AddressTransactionRow,
+  ApiErrorKind,
+  ApiResult,
+  BlockDetailResponse,
+  BlockSummary,
+  ContractDetailResponse,
+  ContractSummary,
+  CreationRow,
+  HolderRow,
+  InternalCallRow,
+  ListEnvelope,
+  LogEntry,
+  LogSearchResponse,
+  NftCollectionResponse,
+  NftDetailResponse,
+  SearchResponse,
+  StatusResponse,
+  TokenDetailResponse,
+  TokenSummary,
+  TransactionDetailResponse,
+  TransactionSummary,
+  TokenTransfer,
+} from "./types";
+
+/**
+ * Single server-side client for the Rust backend.
+ *
+ * Nothing in this module may be imported from browser code: `server-only` makes
+ * that a build error, and the backend URL is read only from the server process
+ * environment. Every call resolves to a typed result (never throws), so pages
+ * keep rendering when the backend is down or still starting.
+ */
+
+const DEFAULT_BACKEND_URL = "http://backend:8080";
+const REQUEST_TIMEOUT_MS = 8_000;
+
+/** Re-exported from lib/types.ts so client components can import the shape. */
+export type { ApiError, ApiErrorKind, ApiResult } from "./types";
+
+export interface CursorParams {
+  limit?: number;
+  cursor?: string | null;
+}
+
+/** Backend origin, trimmed. Only exported for the server-side SSE proxy route. */
+export function backendOrigin(): string {
+  const configured = process.env.BACKEND_URL?.trim();
+  const base = configured && configured.length > 0 ? configured : DEFAULT_BACKEND_URL;
+  return base.replace(/\/+$/, "");
+}
+
+type Query = Record<string, string | number | null | undefined>;
+
+function buildUrl(path: string, query?: Query): string {
+  const suffix = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${backendOrigin()}/api/v1${suffix}`);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined || value === null || value === "") continue;
+      url.searchParams.set(key, String(value));
+    }
+  }
+  return url.toString();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readErrorBody(value: unknown): { code: string | null; message: string | null } {
+  if (!isRecord(value)) return { code: null, message: null };
+  const error = value.error;
+  if (!isRecord(error)) return { code: null, message: null };
+  const code = typeof error.code === "string" ? error.code : null;
+  const message = typeof error.message === "string" ? error.message : null;
+  return { code, message };
+}
+
+function describeStatus(status: number): ApiErrorKind {
+  if (status === 404) return "not_found";
+  if (status === 400) return "bad_request";
+  if (status === 503) return "not_ready";
+  return "unavailable";
+}
+
+const STATUS_FALLBACK: Record<ApiErrorKind, string> = {
+  not_found: "Not indexed by this explorer yet.",
+  bad_request: "The explorer rejected this request as invalid.",
+  not_ready: "The indexer is still starting or its database is unavailable.",
+  unavailable: "The backend did not respond.",
+  invalid_response: "The backend returned a response this page could not read.",
+};
+
+async function request<T>(path: string, query?: Query): Promise<ApiResult<T>> {
+  const url = buildUrl(path, query);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      cache: "no-store",
+      next: { revalidate: 0 },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      headers: { accept: "application/json" },
+    });
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : "";
+    const extra = reason && reason !== "fetch failed" ? ` (${reason})` : "";
+    return {
+      ok: false,
+      error: {
+        kind: "unavailable",
+        status: null,
+        code: "network_error",
+        message: `The explorer backend did not respond${extra}. Check that the indexer is running.`,
+      },
+    };
+  }
+
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = (await response.json()) as unknown;
+    } catch {
+      body = null;
+    }
+    const parsed = readErrorBody(body);
+    const kind = describeStatus(response.status);
+    return {
+      ok: false,
+      error: {
+        kind,
+        status: response.status,
+        code: parsed.code,
+        message: parsed.message ?? STATUS_FALLBACK[kind],
+      },
+    };
+  }
+
+  try {
+    const payload: unknown = await response.json();
+    return { ok: true, data: payload as T };
+  } catch {
+    return {
+      ok: false,
+      error: {
+        kind: "invalid_response",
+        status: response.status,
+        code: null,
+        message: STATUS_FALLBACK.invalid_response,
+      },
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ status */
+
+export function getStatus(): Promise<ApiResult<StatusResponse>> {
+  return request<StatusResponse>("/status");
+}
+
+/** Request-scoped dedupe: several sections may need the same status snapshot. */
+export const getStatusCached = cache(getStatus);
+
+/* ------------------------------------------------------------------ blocks */
+
+export function getBlocks(params: CursorParams = {}): Promise<ApiResult<ListEnvelope<BlockSummary>>> {
+  return request<ListEnvelope<BlockSummary>>("/blocks", {
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+export function getBlock(numberOrHash: string): Promise<ApiResult<BlockDetailResponse>> {
+  return request<BlockDetailResponse>(`/blocks/${encodeURIComponent(numberOrHash)}`);
+}
+
+/* ------------------------------------------------------------ transactions */
+
+export function getTransactions(
+  params: CursorParams = {},
+): Promise<ApiResult<ListEnvelope<TransactionSummary>>> {
+  return request<ListEnvelope<TransactionSummary>>("/transactions", {
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+export function getTransaction(hash: string): Promise<ApiResult<TransactionDetailResponse>> {
+  return request<TransactionDetailResponse>(`/transactions/${encodeURIComponent(hash)}`);
+}
+
+/* --------------------------------------------------------------- addresses */
+
+export function getAddress(address: string): Promise<ApiResult<AddressResponse>> {
+  return request<AddressResponse>(`/addresses/${encodeURIComponent(address)}`);
+}
+
+/** The address snapshot is needed by both the header card and the tab list. */
+export const getAddressCached = cache(getAddress);
+
+export interface AddressTabRows {
+  transactions: AddressTransactionRow;
+  internal: InternalCallRow;
+  "token-transfers": TokenTransfer;
+  tokens: AddressTokenHolding;
+  nfts: AddressNftHolding;
+  creations: CreationRow;
+  logs: LogEntry;
+}
+
+const ADDRESS_TAB_PATHS: Record<AddressTab, string> = {
+  transactions: "transactions",
+  internal: "internal",
+  "token-transfers": "token-transfers",
+  tokens: "tokens",
+  nfts: "nfts",
+  creations: "creations",
+  logs: "logs",
+};
+
+export function getAddressTab<K extends AddressTab>(
+  address: string,
+  tab: K,
+  params: CursorParams = {},
+): Promise<ApiResult<ListEnvelope<AddressTabRows[K]>>> {
+  return request<ListEnvelope<AddressTabRows[K]>>(
+    `/addresses/${encodeURIComponent(address)}/${ADDRESS_TAB_PATHS[tab]}`,
+    { limit: params.limit, cursor: params.cursor ?? undefined },
+  );
+}
+
+/* ------------------------------------------------------------------ tokens */
+
+export function getTokens(params: CursorParams = {}): Promise<ApiResult<ListEnvelope<TokenSummary>>> {
+  return request<ListEnvelope<TokenSummary>>("/tokens", {
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+export function getToken(address: string): Promise<ApiResult<TokenDetailResponse>> {
+  return request<TokenDetailResponse>(`/tokens/${encodeURIComponent(address)}`);
+}
+
+export function getTokenTransfers(
+  address: string,
+  params: CursorParams = {},
+): Promise<ApiResult<ListEnvelope<TokenTransfer>>> {
+  return request<ListEnvelope<TokenTransfer>>(
+    `/tokens/${encodeURIComponent(address)}/transfers`,
+    { limit: params.limit, cursor: params.cursor ?? undefined },
+  );
+}
+
+export function getTokenHolders(
+  address: string,
+  params: CursorParams = {},
+): Promise<ApiResult<ListEnvelope<HolderRow>>> {
+  return request<ListEnvelope<HolderRow>>(`/tokens/${encodeURIComponent(address)}/holders`, {
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+/* -------------------------------------------------------------------- NFTs */
+
+export function getNftCollection(
+  address: string,
+  params: CursorParams = {},
+): Promise<ApiResult<NftCollectionResponse>> {
+  return request<NftCollectionResponse>(`/nft/${encodeURIComponent(address)}`, {
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+export function getNftToken(
+  address: string,
+  tokenId: string,
+): Promise<ApiResult<NftDetailResponse>> {
+  return request<NftDetailResponse>(
+    `/nft/${encodeURIComponent(address)}/${encodeURIComponent(tokenId)}`,
+  );
+}
+
+/* --------------------------------------------------------------- contracts */
+
+export function getContracts(
+  tab: string,
+  params: CursorParams = {},
+): Promise<ApiResult<ListEnvelope<ContractSummary>>> {
+  return request<ListEnvelope<ContractSummary>>("/contracts", {
+    tab,
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+export function getContract(address: string): Promise<ApiResult<ContractDetailResponse>> {
+  return request<ContractDetailResponse>(`/contracts/${encodeURIComponent(address)}`);
+}
+
+/* -------------------------------------------------------------------- logs */
+
+export interface LogFilters {
+  address?: string | null;
+  topic0?: string | null;
+  topic1?: string | null;
+  topic2?: string | null;
+  topic3?: string | null;
+  from_block?: string | null;
+  to_block?: string | null;
+}
+
+export function getLogs(
+  filters: LogFilters,
+  params: CursorParams = {},
+): Promise<ApiResult<LogSearchResponse>> {
+  return request<LogSearchResponse>("/logs", {
+    ...filters,
+    limit: params.limit,
+    cursor: params.cursor ?? undefined,
+  });
+}
+
+/* ------------------------------------------------------------------ search */
+
+export function search(query: string): Promise<ApiResult<SearchResponse>> {
+  return request<SearchResponse>("/search", { q: query });
+}

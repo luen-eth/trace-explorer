@@ -1,0 +1,135 @@
+name: evm-explorer-external
+
+# Connects the explorer to an already running node instead of starting Ganache.
+#
+#   docker compose -f docker-compose.external.yml up --build -d
+#
+# On Linux the node must accept connections from the Docker bridge. A process
+# bound to 127.0.0.1 only is NOT reachable through host.docker.internal (the
+# host-gateway maps to the bridge address, not to loopback). Start the node
+# with `--server.host 0.0.0.0`, use the host-network variant documented in the
+# README, or run a relay on the host. The explorer never starts, resets or
+# writes to this node: the indexer only reads from it.
+
+x-rust: &rust
+  build:
+    context: .
+    dockerfile: docker/rust.Dockerfile
+  image: evm-explorer/rust:${IMAGE_TAG:-dev}
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  environment:
+    RUST_LOG: ${RUST_LOG:-info}
+    DATABASE_URL: postgres://${POSTGRES_USER:-explorer}:${POSTGRES_PASSWORD:-explorer}@postgres:5432/${POSTGRES_DB:-explorer}
+    RPC_HTTP_URL: ${EXTERNAL_RPC_URL:-http://host.docker.internal:7545}
+    CHAIN_LABEL: ${CHAIN_LABEL:-external-ganache}
+    START_BLOCK: ${START_BLOCK:-0}
+    POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-1000}
+    FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
+    RPC_BATCH_SIZE: ${RPC_BATCH_SIZE:-20}
+    RPC_TIMEOUT_MS: ${RPC_TIMEOUT_MS:-15000}
+    RPC_RETRIES: ${RPC_RETRIES:-5}
+    TRACE_CONCURRENCY: ${TRACE_CONCURRENCY:-2}
+    TRACE_TIMEOUT_MS: ${TRACE_TIMEOUT_MS:-30000}
+    TRACE_ENABLED: ${TRACE_ENABLED:-true}
+    ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
+    REORG_DEPTH: ${REORG_DEPTH:-64}
+    CONFIRMATIONS: ${CONFIRMATIONS:-0}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-explorer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-explorer}
+      POSTGRES_DB: ${POSTGRES_DB:-explorer}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  migrate:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-api"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-explorer}:${POSTGRES_PASSWORD:-explorer}@postgres:5432/${POSTGRES_DB:-explorer}
+      RPC_HTTP_URL: ${EXTERNAL_RPC_URL:-http://host.docker.internal:7545}
+      API_BIND: 0.0.0.0
+      API_PORT: 8080
+      CHAIN_LABEL: ${CHAIN_LABEL:-external-ganache}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  indexer:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-indexer"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-explorer}:${POSTGRES_PASSWORD:-explorer}@postgres:5432/${POSTGRES_DB:-explorer}
+      RPC_HTTP_URL: ${EXTERNAL_RPC_URL:-http://host.docker.internal:7545}
+      CHAIN_LABEL: ${CHAIN_LABEL:-external-ganache}
+      START_BLOCK: ${START_BLOCK:-0}
+      HEALTH_PORT: 8081
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: evm-explorer/web:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+volumes:
+  pgdata:

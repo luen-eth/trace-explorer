@@ -1,0 +1,297 @@
+/* layout ---------------------------------------------------------------- */
+
+.main-content {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-block: 1.25rem 2.5rem;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* The two latest-* panels stream in separately; reserving their loaded
+   height keeps the document from reflowing when the tables arrive. */
+/* The grid itself reserves the loaded height, so streaming content into the
+   two panels cannot change the document height on first paint. */
+.overview-slot {
+  min-height: 68rem;
+}
+
+.grid-2.lists {
+  min-height: 30rem;
+}
+
+.grid-2.lists > .panel {
+  min-height: 29.25rem;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+@media (max-width: 860px) {
+  /* The two latest-* panels stream in separately; reserving their loaded
+   height keeps the document from reflowing when the tables arrive. */
+/* The grid itself reserves the loaded height, so streaming content into the
+   two panels cannot change the document height on first paint. */
+.overview-slot {
+  min-height: 68rem;
+}
+
+.grid-2.lists {
+  min-height: 30rem;
+}
+
+.grid-2.lists > .panel {
+  min-height: 29.25rem;
+}
+
+.grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.page-title {
+  font-size: clamp(1.15rem, 3vw, 1.5rem);
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.page-subtitle {
+  margin-top: 0.3rem;
+  color: var(--text-muted);
+  max-width: 70ch;
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.heading-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.data-note {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+/* panels ---------------------------------------------------------------- */
+
+.panel {
+  padding: 0.9rem 1rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9375rem;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+}
+
+.panel-note {
+  margin-top: 0.6rem;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.count {
+  padding: 0.05rem 0.4rem;
+  background: var(--surface-2);
+  border-radius: 99px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.fields,
+.field-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1.25rem;
+}
+
+@media (max-width: 700px) {
+  .field-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.field-wide {
+  grid-column: 1 / -1;
+}
+
+.field dt {
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.field dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* stats ----------------------------------------------------------------- */
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.6rem;
+}
+
+.stat-card {
+  padding: 0.6rem 0.7rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.stat-label {
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.stat-value {
+  margin-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.stat-hint {
+  margin-top: 0.15rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.stat-ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+}
+
+.stat-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
+.stat-bad {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+}
+
+.progress {
+  margin-top: 0.7rem;
+  height: 0.45rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.formula {
+  color: var(--text-muted);
+}
+
+/* badges ---------------------------------------------------------------- */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 99px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.badge-neutral {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.badge-accent {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  color: var(--accent);
+}
+
+.badge-ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  color: var(--ok);
+}
+
+.badge-warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+  color: var(--warn);
+}
+
+.badge-bad {
+  background: var(--bad-soft);
+  border-color: color-mix(in srgb, var(--bad) 40%, var(--border));
+  color: var(--bad);
+}
+
+.badge-muted {
+  background: transparent;
+  color: var(--text-muted);
+}
