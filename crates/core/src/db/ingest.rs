@@ -275,6 +275,22 @@ pub async fn ingest_block(
         if let Some(to) = t.to {
             upsert_address(&mut tx, instance_id, &to, b.number, None).await?;
         }
+        // A type-4 transaction gives its sender code (the 0xef0100
+        // delegation designator), so the sender's code is read once, like a
+        // created contract.
+        if t.authorization_list.as_ref().map(|a| !a.is_null()).unwrap_or(false) {
+            enqueue_job(
+                &mut tx,
+                instance_id,
+                "token",
+                b.number,
+                &b.hash,
+                Some(&t.hash),
+                json!({"address": util::addr_opt_hex(Some(t.from))}),
+            )
+            .await?;
+        }
+
         if let Some(created) = created {
             stats.contracts += 1;
             upsert_address(&mut tx, instance_id, &created, b.number, None).await?;

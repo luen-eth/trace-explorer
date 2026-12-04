@@ -157,6 +157,26 @@ export function formatUtcDate(date: Date): string {
   );
 }
 
+/**
+ * The printable UTF-8 text of a hex value, or null when any byte is not
+ * printable ASCII: extraData carries a client string, never markup.
+ */
+export function hexText(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || !value.startsWith("0x")) return null;
+  const raw = value.slice(2);
+  if (raw.length === 0 || raw.length % 2 !== 0) return null;
+  const bytes: number[] = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    const byte = Number.parseInt(raw.slice(i, i + 2), 16);
+    if (Number.isNaN(byte)) return null;
+    if (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) return null;
+    if (byte > 0x7e) return null;
+    bytes.push(byte);
+  }
+  const text = new TextDecoder().decode(new Uint8Array(bytes)).trim();
+  return text.length > 0 ? text : null;
+}
+
 export function formatBytes(value: string | null | undefined): string {
   const grouped = formatIntegerString(value);
   return grouped === null ? MISSING : `${grouped} bytes`;

@@ -164,10 +164,14 @@ async function TransactionDetailView({ hash }: { hash: string }) {
           </Field>
           <Field label="From">
             <AddressLink address={tx.from} full />
+            {tx.from_label ? <span className="badge badge-neutral"> {tx.from_label}</span> : null}
           </Field>
           <Field label="To">
             {tx.to ? (
-              <AddressLink address={tx.to} full />
+              <span className="mono">
+                <AddressLink address={tx.to} full />
+                {tx.to_label ? <span className="badge badge-neutral"> {tx.to_label}</span> : null}
+              </span>
             ) : tx.created_contract ? (
               <span className="mono">
                 created <AddressLink address={tx.created_contract} full />
@@ -176,6 +180,19 @@ async function TransactionDetailView({ hash }: { hash: string }) {
               <span className="muted">contract creation</span>
             )}
           </Field>
+          {Array.isArray(tx.authorization_list) && tx.authorization_list.length > 0 ? (
+            <Field label="Authorization list" wide>
+              <span className="mono">
+                {tx.authorization_list.length} authorization(s):{" "}
+                {tx.authorization_list
+                  .map((entry: unknown) => {
+                    const item = entry as { address?: string; chainId?: string; nonce?: string };
+                    return `${item.address ?? "?"} (chain ${item.chainId ?? "?"}, nonce ${item.nonce ?? "?"})`;
+                  })
+                  .join(", ")}
+              </span>
+            </Field>
+          ) : null}
           <Field label="Value">
             <span className="mono">
               {formatNative(tx.value)}{" "}

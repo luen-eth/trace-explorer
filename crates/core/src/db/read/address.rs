@@ -384,6 +384,32 @@ pub async fn address_detail(
         None => Value::Null,
     };
 
+    let label: Option<String> =
+        sqlx::query_scalar("SELECT label FROM address_labels WHERE address=$1")
+            .bind(address.as_slice())
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    let activity = |block: Option<i64>| async move {
+        match block {
+            Some(number) => sqlx::query_scalar::<_, i64>(
+                "SELECT timestamp FROM blocks
+                 WHERE instance_id=$1 AND number=$2 AND canonical",
+            )
+            .bind(instance_id)
+            .bind(number)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        }
+    };
+    let first_block: Option<i64> = r.try_get("first_seen_block").ok().flatten();
+    let last_block: Option<i64> = r.try_get("last_seen_block").ok().flatten();
+    let first_ts = activity(first_block).await;
+    let last_ts = activity(last_block).await;
+
     let contract = contract_row(pool, instance_id, address).await?;
     let tokens = token_holdings(pool, instance_id, address).await?;
     let nfts = nft_holdings(pool, instance_id, address).await?;
@@ -396,7 +422,18 @@ pub async fn address_detail(
             "last_seen_block": r.try_get::<Option<i64>, _>("last_seen_block").ok().flatten(),
             "code_hash": bytes_str(r.try_get::<Option<Vec<u8>>, _>("code_hash").ok().flatten().as_ref()),
             "code_len": r.try_get::<Option<i32>, _>("code_len").ok().flatten(),
+            "label": label,
         },
+        "first_activity": first_block.map(|b| json!({
+            "block_number": b,
+            "timestamp": first_ts,
+            "iso": first_ts.map(ts_to_rfc3339),
+        })).unwrap_or(Value::Null),
+        "last_activity": last_block.map(|b| json!({
+            "block_number": b,
+            "timestamp": last_ts,
+            "iso": last_ts.map(ts_to_rfc3339),
+        })).unwrap_or(Value::Null),
         "native": native,
         "counters": {
             "transactions": counters.get::<i64, _>("txs"),
@@ -486,7 +523,8 @@ async fn contract_row(
 ) -> Result<Value> {
     let row = sqlx::query(
         "SELECT address, creator, creation_tx_hash, creation_block, code_hash, verification,
-                match_type, abi, source_name, proxy_kind, implementation, beacon, entry_point_version
+                match_type, abi, source_name, proxy_kind, implementation, beacon,
+                entry_point_version, bytecode
          FROM contracts WHERE instance_id=$1 AND address=$2",
     )
     .bind(instance_id)
@@ -494,6 +532,14 @@ async fn contract_row(
     .fetch_optional(pool)
     .await?;
     let Some(r) = row else { return Ok(Value::Null) };
+    // EIP-7702: an account with 0xef0100 followed by an address delegates its
+    // execution to that address. It is decoded, not guessed: exactly 23 bytes.
+    let code: Vec<u8> = r.try_get::<Option<Vec<u8>>, _>("bytecode").ok().flatten().unwrap_or_default();
+    let delegation = if code.len() == 23 && code[..3] == [0xef, 0x01, 0x00] {
+        Some(Address::from_slice(&code[3..23]))
+    } else {
+        None
+    };
     Ok(json!({
         "address": addr(address.as_slice()),
         "creator": addr_opt(r.try_get::<Option<Vec<u8>>, _>("creator").ok().flatten().as_deref()),
@@ -508,6 +554,7 @@ async fn contract_row(
         "implementation": addr_opt(r.try_get::<Option<Vec<u8>>, _>("implementation").ok().flatten().as_deref()),
         "beacon": addr_opt(r.try_get::<Option<Vec<u8>>, _>("beacon").ok().flatten().as_deref()),
         "entry_point_version": r.try_get::<Option<String>, _>("entry_point_version").ok().flatten(),
+        "delegation": addr_opt(delegation.as_ref().map(|a| a.as_slice())),
     }))
 }
 
@@ -517,12 +564,12 @@ async fn token_holdings(
     address: &Address,
 ) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT t.token, t.standard, t.symbol, t.decimals, t.metadata_state,
+        "SELECT t.address AS token, t.standard, t.symbol, t.decimals, t.metadata_state,
                 COALESCE(SUM(CASE WHEN tt.to_addr = $2 THEN tt.amount ELSE -tt.amount END), 0) AS derived
          FROM token_transfers tt
          JOIN token_contracts t ON t.instance_id = tt.instance_id AND t.address = tt.token
          WHERE tt.instance_id=$1 AND tt.canonical AND (tt.to_addr=$2 OR tt.from_addr=$2)
-         GROUP BY t.token, t.standard, t.symbol, t.decimals, t.metadata_state
+         GROUP BY t.address, t.standard, t.symbol, t.decimals, t.metadata_state
          ORDER BY MAX(tt.block_number) DESC LIMIT 100",
     )
     .bind(instance_id)

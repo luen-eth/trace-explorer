@@ -187,6 +187,36 @@ pub async fn block_detail(
     .bind(n)
     .fetch_one(pool)
     .await?;
+    let miner_label: Option<String> = match r.try_get::<Option<Vec<u8>>, _>("miner").ok().flatten() {
+        Some(m) => sqlx::query_scalar("SELECT label FROM address_labels WHERE address=$1")
+            .bind(m)
+            .fetch_optional(pool)
+            .await?
+            .flatten(),
+        None => None,
+    };
+    let approval_counts = sqlx::query(
+        "SELECT tx_hash, count(*) AS n FROM token_approvals
+         WHERE instance_id=$1 AND block_hash=$2 AND canonical GROUP BY tx_hash",
+    )
+    .bind(instance_id)
+    .bind(r.get::<Vec<u8>, _>("hash"))
+    .fetch_all(pool)
+    .await?;
+    let mut approvals_by_tx: std::collections::HashMap<Vec<u8>, i64> = Default::default();
+    for row in &approval_counts {
+        approvals_by_tx.insert(row.get::<Vec<u8>, _>("tx_hash"), row.get::<i64, _>("n"));
+    }
+    let gas_used_pct = match (&gas_used, &opt_dec(&r, "gas_limit")) {
+        (Some(g), Some(l)) if l > &BigDecimal::from(0) => Some(g / l * BigDecimal::from(100)),
+        _ => None,
+    };
+    let gas_target_pct = match (&gas_used, &opt_dec(&r, "gas_limit")) {
+        (Some(g), Some(l)) if l > &BigDecimal::from(0) => {
+            Some(g / (l / BigDecimal::from(2)) * BigDecimal::from(100))
+        }
+        _ => None,
+    };
     let action_row = sqlx::query(
         "SELECT
            count(*) FILTER (WHERE created_contract IS NOT NULL) AS creations,
@@ -240,6 +270,9 @@ pub async fn block_detail(
         "excess_blob_gas": dec(opt_dec(&r, "excess_blob_gas").as_ref()),
         "withdrawals_root": bytes_str(r.try_get::<Option<Vec<u8>>, _>("withdrawals_root").ok().flatten().as_ref()),
         "tx_count": r.get::<i32, _>("tx_count"),
+        "miner_label": miner_label,
+        "gas_used_pct": dec(gas_used_pct.as_ref()),
+        "gas_target_pct": dec(gas_target_pct.as_ref()),
         "canonical": r.get::<bool, _>("canonical"),
         "burnt_fees": dec(burnt_fees.as_ref()),
         "tips": dec(tips.as_ref()),
@@ -307,6 +340,7 @@ pub async fn block_detail(
                         .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]))
                         .map(|e| e.name)
                 },
+                "action": action_of(t, &transfer_counts_by_tx, &approvals_by_tx),
                 "token_transfer_count": transfer_counts_by_tx
                     .get(&t.get::<Vec<u8>, _>("hash"))
                     .copied()
@@ -581,6 +615,13 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
         }
     }
 
+    let from_label = label_of(pool, Some(r.get::<Vec<u8>, _>("from_addr"))).await?;
+    let to_label = label_of(
+        pool,
+        r.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten(),
+    )
+    .await?;
+
     let receipt_value = match &receipt {
         Some(r) => json!({
             "status": r.try_get::<Option<i16>, _>("status").ok().flatten(),
@@ -608,6 +649,8 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
             "tx_index": r.get::<i32, _>("tx_index"),
             "from": addr(&r.get::<Vec<u8>, _>("from_addr")),
             "to": addr_opt(r.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+            "from_label": from_label,
+            "to_label": to_label,
             "created_contract": addr_opt(r.try_get::<Option<Vec<u8>>, _>("created_contract").ok().flatten().as_deref()),
             "value": dec(opt_dec(&r, "value").as_ref()),
             "value_hex": dec_hex(opt_dec(&r, "value").as_ref()),
@@ -984,4 +1027,64 @@ pub async fn meta(pool: &PgPool, instance_id: i64) -> Result<Value> {
         "chain_id": inst.chain_id,
         "capabilities": caps,
     }))
+}
+
+/// One exclusive action per transaction, derived from calldata and logs.
+/// A failed transaction is counted separately by status, like Etherscan.
+fn action_of(
+    row: &sqlx::postgres::PgRow,
+    transfers: &std::collections::HashMap<Vec<u8>, i64>,
+    approvals: &std::collections::HashMap<Vec<u8>, i64>,
+) -> &'static str {
+    let hash = row.get::<Vec<u8>, _>("hash");
+    if row
+        .try_get::<Option<Vec<u8>>, _>("created_contract")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return "contract_creation";
+    }
+    let input_len: i32 = row.try_get("input_len").ok().flatten().unwrap_or(0);
+    if input_len == 0 {
+        return "eth_transfer";
+    }
+    let name = row
+        .try_get::<Option<Vec<u8>>, _>("selector")
+        .ok()
+        .flatten()
+        .filter(|s| s.len() == 4)
+        .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]))
+        .map(|e| e.name)
+        .unwrap_or("");
+    if matches!(
+        name,
+        "swapExactTokensForTokens"
+            | "swapTokensForExactTokens"
+            | "swapExactETHForTokens"
+            | "swapExactTokensForETH"
+            | "exactInputSingle"
+            | "exactInput"
+    ) {
+        return "swap";
+    }
+    if approvals.get(&hash).copied().unwrap_or(0) > 0 {
+        return "token_approval";
+    }
+    if transfers.get(&hash).copied().unwrap_or(0) > 0 {
+        return "token_transfer";
+    }
+    "contract_call"
+}
+
+/// A curated label for an address, if the local label table has one.
+pub(crate) async fn label_of(pool: &PgPool, address: Option<Vec<u8>>) -> Result<Option<String>> {
+    let Some(address) = address else { return Ok(None) };
+    let label: Option<String> =
+        sqlx::query_scalar("SELECT label FROM address_labels WHERE address=$1")
+            .bind(address)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(label)
 }

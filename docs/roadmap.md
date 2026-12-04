@@ -5,6 +5,28 @@ is real, and what "done" means. Statuses come from
 [acceptance.md](acceptance.md), [limitations.md](limitations.md) and
 [coverage.md](coverage.md).
 
+## Status
+
+| # | item | status |
+| --- | --- | --- |
+| 1 | EIP-7702 type-4 transaction and delegation decoding | **done** on the Prague devnet: a real type-4 tx `0xf0364ad7…` carries its authorization list, and the sender's `0xef0100` code is decoded as a delegation |
+| 2 | Curated contract labels with sources | **done**: `address_labels` + `0002_labels.sql`, labels shown on tx to/from, block producer (when labelled) and the address page |
+| 3 | Source verification and proxy implementation ABI | open — needs an artifact importer; the matching primitives exist (`compare_runtime`) |
+| 4 | ERC-4337 end to end | open — the EntryPoint is deployed/registered; a signed UserOperation via `handleOps` is still missing |
+| 5 | Transaction/block tabs and state diff | open — layout work; prestate tracing is available on the PoS node |
+| 6 | Gas indicators and extra-data text | **done**: gas used %, % vs gas target, printable `extraData` |
+| 7 | Exclusive action categories | **done**: eth_transfer, token_transfer, token_approval, swap, contract_creation, contract_call, failed |
+| 8 | Address activity context | **done** for labels, first/last activity and funded-by in the API and page |
+| 9 | Token analytics and CSV export | open — CSV export and a DEX view are not implemented |
+| 10 | Storage for 100k+ blocks | open — measured and written down, not yet changed |
+| 11 | Orphan and reorg lifecycle | open — policy not implemented |
+| 12 | Full mainnet history | open — a multi-hour archive run |
+| 13 | Beacon-chain devnet | open — needs a Kurtosis ethereum-package devnet |
+| 14 | Multiple chains in one UI | open — one chain instance per deployment |
+| 15 | CI for every node profile | open |
+| 16 | Automated performance gates | open |
+| 17 | Accessibility audit | open |
+
 ## P0 — correctness and data quality
 
 ### 1. EIP-7702 on a Prague node

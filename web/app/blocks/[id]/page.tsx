@@ -16,7 +16,7 @@ import { Badge } from "@/components/badge";
 import { Field, FieldList } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { getBlock } from "@/lib/api";
-import { MISSING, formatBytes, formatCount, formatIntegerString, formatTimestamp, formatGwei, formatNative } from "@/lib/format";
+import { MISSING, formatBytes, formatCount, formatIntegerString, formatTimestamp, formatGwei, formatNative, hexText } from "@/lib/format";
 import { blockHref } from "@/lib/routes";
 import type { BlockDetailResponse } from "@/lib/types";
 
@@ -78,24 +78,27 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
   }
 
   const transactions = data.transactions ?? [];
+  const byAction = (name: string) => transactions.filter((tx) => tx.action === name).length;
+  const failedCount = transactions.filter((tx) => tx.status === 0).length;
   const ACTION_FILTERS = [
     { id: "all", label: "All", count: () => transactions.length },
-    { id: "eth-transfer", label: "ETH Transfer", count: () => block.actions?.eth_transfer ?? 0 },
-    { id: "token-transfer", label: "Token Transfer", count: () => block.actions?.token_transfer ?? 0 },
-    { id: "token-approval", label: "Token Approval", count: () => block.actions?.token_approval ?? 0 },
-    { id: "contract-creation", label: "Contract Creation", count: () => block.actions?.contract_creation ?? 0 },
-    { id: "failed", label: "Failed", count: () => block.actions?.failed ?? 0 },
+    { id: "eth-transfer", label: "ETH Transfer", count: () => byAction("eth_transfer") },
+    { id: "token-transfer", label: "Token Transfer", count: () => byAction("token_transfer") },
+    { id: "token-approval", label: "Token Approval", count: () => byAction("token_approval") },
+    { id: "swap", label: "Swap", count: () => byAction("swap") },
+    { id: "contract-creation", label: "Contract Creation", count: () => byAction("contract_creation") },
+    { id: "contract-call", label: "Contract Call", count: () => byAction("contract_call") },
+    { id: "failed", label: "Failed", count: () => failedCount },
   ];
   const filtered = transactions.filter((tx) => {
     switch (action) {
       case "eth-transfer":
-        return BigInt(tx.value ?? "0") > 0n;
       case "token-transfer":
-        return (tx.token_transfer_count ?? 0) > 0;
       case "token-approval":
-        return false;
+      case "swap":
       case "contract-creation":
-        return Boolean(tx.created_contract);
+      case "contract-call":
+        return tx.action === action.replace("-", "_");
       case "failed":
         return tx.status === 0;
       default:
@@ -162,9 +165,19 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
           </Field>
           <Field label="Gas used">
             <IntegerText value={block.gas_used} />
+            {block.gas_used_pct ? (
+              <span className="muted"> ({Number.parseFloat(block.gas_used_pct).toFixed(2)}%)</span>
+            ) : null}
           </Field>
           <Field label="Gas limit">
             <IntegerText value={block.gas_limit} />
+            {block.gas_target_pct ? (
+              <span className="muted">
+                {" "}
+                ({Number.parseFloat(block.gas_target_pct) >= 100 ? "+" : ""}
+                {(Number.parseFloat(block.gas_target_pct) - 100).toFixed(2)}% vs gas target)
+              </span>
+            ) : null}
           </Field>
           <Field label="Base fee">
             <span className="mono">{formatGwei(block.base_fee)}</span>
@@ -192,7 +205,16 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
             </Badge>
           </Field>
           <Field label="Producer">
-            {block.miner ? <AddressLink address={block.miner} /> : <span className="muted">—</span>}
+            {block.miner ? (
+              <span className="mono">
+                <AddressLink address={block.miner} />
+                {block.miner_label ? (
+                  <span className="badge badge-neutral"> {block.miner_label}</span>
+                ) : null}
+              </span>
+            ) : (
+              <span className="muted">—</span>
+            )}
           </Field>
           <Field label="Difficulty">
             <IntegerText value={block.difficulty} />
@@ -226,6 +248,9 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
           </Field>
           <Field label="Extra data" wide>
             <span className="mono break">{block.extra_data ?? MISSING}</span>
+            {hexText(block.extra_data) ? (
+              <span className="muted"> “{hexText(block.extra_data)}”</span>
+            ) : null}
           </Field>
           <Field label="Mix hash">
             <HashLink hash={block.mix_hash} kind="plain" />
@@ -266,6 +291,7 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
               { key: "index", label: "#", align: "right" },
               { key: "hash", label: "Hash" },
               { key: "method", label: "Method" },
+              { key: "action", label: "Action" },
               { key: "from", label: "From" },
               { key: "to", label: "To" },
               { key: "value", label: "Value", align: "right" },
@@ -279,7 +305,8 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
                 <td>
                   <HashLink hash={tx.hash} kind="tx" />
                 </td>
-                <td className="mono">{tx.method ?? "transfer"}</td>
+                <td className="mono">{tx.method ?? "—"}</td>
+                <td className="mono">{tx.action ?? "—"}</td>
                 <td>
                   <AddressLink address={tx.from} />
                 </td>

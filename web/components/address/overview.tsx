@@ -8,7 +8,7 @@ import { HashLink } from "@/components/hash-link";
 import { Field, FieldList, StatCard } from "@/components/stat-card";
 import { NotIndexedState } from "@/components/empty-state";
 import { getAddressCached } from "@/lib/api";
-import { MISSING, formatInt, formatNative } from "@/lib/format";
+import { MISSING, formatInt, formatNative, formatTimestamp } from "@/lib/format";
 import { contractPath, nftCollectionPath, nftTokenPath, tokenPath } from "@/lib/routes";
 import type { AddressResponse } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
@@ -55,6 +55,25 @@ export async function AddressOverview({ address }: { address: string }) {
           )}
         </header>
         <FieldList>
+          <Field label="Name tag">
+            {identity.label ? (
+              <span className="badge badge-neutral">{identity.label}</span>
+            ) : (
+              <span className="muted">no local label</span>
+            )}
+          </Field>
+          <Field label="First activity">
+            <span className="mono">
+              {formatInt(data.first_activity?.block_number ?? null)} ·{" "}
+              {formatTimestamp(data.first_activity?.timestamp ?? null, data.first_activity?.iso ?? null)}
+            </span>
+          </Field>
+          <Field label="Last activity">
+            <span className="mono">
+              {formatInt(data.last_activity?.block_number ?? null)} ·{" "}
+              {formatTimestamp(data.last_activity?.timestamp ?? null, data.last_activity?.iso ?? null)}
+            </span>
+          </Field>
           <Field label="First seen block">
             <span className="mono">{formatInt(identity.first_seen_block ?? null)}</span>
           </Field>
@@ -161,6 +180,13 @@ export async function AddressOverview({ address }: { address: string }) {
               <Field label="Code size">
                 <span className="mono">{formatInt(contract.code_len ?? null)} bytes</span>
               </Field>
+              {contract.delegation ? (
+                <Field label="EIP-7702 delegation" wide>
+                  <span className="mono">
+                    delegates to <AddressLink address={contract.delegation} />
+                  </span>
+                </Field>
+              ) : null}
             </FieldList>
           ) : (
             <p className="panel-note">

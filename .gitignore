@@ -28,3 +28,6 @@ web/playwright-report/
 
 # Benchmark output
 perf-results.json
+
+# Toolchain installed in the workspace by the sandbox
+.rustup/

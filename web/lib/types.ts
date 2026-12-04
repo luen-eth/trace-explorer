@@ -187,6 +187,9 @@ export interface BlockDetail extends BlockSummary {
     failed?: Nullable<number>;
   };
   finality?: Nullable<{ status?: Nullable<string>; reason?: Nullable<string> }>;
+  miner_label?: Nullable<string>;
+  gas_used_pct?: Nullable<string>;
+  gas_target_pct?: Nullable<string>;
   difficulty?: Nullable<string>;
   total_difficulty?: Nullable<string>;
   state_root?: Nullable<string>;
@@ -222,6 +225,7 @@ export interface BlockDetailResponse {
 export interface TransactionSummary {
   hash?: Nullable<string>;
   method?: Nullable<string>;
+  action?: Nullable<string>;
   direction?: Nullable<string>;
   token_transfer_count?: Nullable<number>;
   from?: Nullable<string>;
@@ -251,6 +255,8 @@ export interface SignatureParts {
 }
 
 export interface TransactionDetail {
+  from_label?: Nullable<string>;
+  to_label?: Nullable<string>;
   method?: Nullable<{ name?: Nullable<string>; signature?: Nullable<string>; note?: Nullable<string> }>;
   hash?: Nullable<string>;
   block_number?: Nullable<number>;
@@ -378,6 +384,7 @@ export interface TransactionDetailResponse {
 
 export interface AddressInfo {
   address?: Nullable<string>;
+  label?: Nullable<string>;
   is_contract?: Nullable<boolean>;
   first_seen_block?: Nullable<number>;
   last_seen_block?: Nullable<number>;
@@ -424,6 +431,8 @@ export interface AddressNftHolding {
 }
 
 export interface AddressResponse {
+  first_activity?: Nullable<{ block_number?: Nullable<number>; timestamp?: Nullable<number>; iso?: Nullable<string> }>;
+  last_activity?: Nullable<{ block_number?: Nullable<number>; timestamp?: Nullable<number>; iso?: Nullable<string> }>;
   funded_by?: Nullable<{
     address?: Nullable<string>;
     block_number?: Nullable<number>;
@@ -577,6 +586,7 @@ export interface NftDetailResponse {
 
 export interface ContractSummary {
   address?: Nullable<string>;
+  delegation?: Nullable<string>;
   creator?: Nullable<string>;
   creation_tx_hash?: Nullable<string>;
   creation_block?: Nullable<number>;
