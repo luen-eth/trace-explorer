@@ -324,6 +324,7 @@ CREATE INDEX token_approvals_token_idx ON token_approvals (instance_id, token, b
 
 -- Attribute to on-chain state reads (latest block at read time).
 CREATE TABLE balance_snapshots (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     instance_id  bigint NOT NULL REFERENCES chain_instances(id) ON DELETE CASCADE,
     address      bytea  NOT NULL,
     token        bytea,               -- NULL = native balance
@@ -334,7 +335,8 @@ CREATE TABLE balance_snapshots (
     block_hash   bytea  NOT NULL,
     source       text   NOT NULL DEFAULT 'balanceOf',
     checked_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (instance_id, address, kind, token, token_id)
+    -- A native balance has no token, so NULL must compare equal for the upsert.
+    UNIQUE NULLS NOT DISTINCT (instance_id, address, kind, token, token_id)
 );
 
 CREATE TABLE nft_ownership (
