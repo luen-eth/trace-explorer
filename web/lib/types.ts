@@ -465,7 +465,8 @@ export interface TokenSummary {
 }
 
 export interface TokenDetection {
-  erc165?: string[];
+  /** Interface ids that answered true; older rows may still hold a boolean. */
+  erc165?: string[] | boolean;
   evidence?: string[];
 }
 

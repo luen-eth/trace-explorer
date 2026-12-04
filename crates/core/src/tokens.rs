@@ -152,6 +152,23 @@ pub async fn detect(rpc: &RpcClient, address: &Address, block: u64, code_len: us
     };
     evidence.push(json!(format!("standard inferred as {}", standard.as_str())));
 
+    let mut erc165_ids: Vec<&str> = Vec::new();
+    if erc165 {
+        erc165_ids.push("0x01ffc9a7");
+    }
+    if erc721 {
+        erc165_ids.push("0x80ac58cd");
+    }
+    if erc721_meta {
+        erc165_ids.push("0x5b5e139f");
+    }
+    if erc1155 {
+        erc165_ids.push("0xd9b67a26");
+    }
+    if erc1155_meta {
+        erc165_ids.push("0x0e89341c");
+    }
+
     let mut metadata_state = "ok";
     if name.is_none() && symbol.is_none() && decimals.is_none() {
         metadata_state = "unknown";
@@ -202,7 +219,9 @@ pub async fn detect(rpc: &RpcClient, address: &Address, block: u64, code_len: us
         total_supply,
         metadata_state: metadata_state.to_string(),
         detection: json!({
-            "erc165": erc165,
+            // A list of the interface ids that answered true, not a boolean:
+            // the UI can render it directly and an empty list means none.
+            "erc165": erc165_ids,
             "erc721": erc721,
             "erc721_metadata": erc721_meta,
             "erc1155": erc1155,

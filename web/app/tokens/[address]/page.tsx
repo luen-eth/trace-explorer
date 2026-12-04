@@ -224,9 +224,15 @@ async function TokenDetailView({ address }: { address: string }) {
           <FieldList>
             <Field label="ERC-165" wide>
               <span className="mono">
-                {(detection.erc165 ?? []).length === 0
-                  ? "none reported"
-                  : (detection.erc165 ?? []).join(", ")}
+                {(() => {
+                  const raw: unknown = detection.erc165;
+                  const list = Array.isArray(raw)
+                    ? raw.filter((item): item is string => typeof item === "string")
+                    : raw
+                      ? ["0x01ffc9a7"]
+                      : [];
+                  return list.length === 0 ? "none reported" : list.join(", ");
+                })()}
               </span>
             </Field>
           </FieldList>
