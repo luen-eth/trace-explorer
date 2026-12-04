@@ -1,4 +1,4 @@
-/* EVM Explorer — hand-written CSS, no framework.
+/* Trace Explorer — hand-written CSS, no framework.
    Imported in order: design tokens and reset, page chrome, layout primitives,
    data tables, and the explicit loading/empty/error states. Light and dark come
    from prefers-color-scheme; the layout works from 360px up. */

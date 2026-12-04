@@ -13,7 +13,7 @@ export function Header() {
               ◈
             </span>
             <span className="brand-text">
-              EVM Explorer
+              Trace Explorer
               <span className="brand-sub">indexed chain data</span>
             </span>
           </Link>

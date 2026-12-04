@@ -8,8 +8,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "EVM Explorer",
-    template: "%s · EVM Explorer",
+    default: "Trace Explorer",
+    template: "%s · Trace Explorer",
   },
   description:
     "Read-only block explorer for a single indexed EVM chain: blocks, transactions, addresses, tokens, NFTs, contracts and event logs.",
