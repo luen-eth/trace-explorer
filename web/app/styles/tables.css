@@ -201,3 +201,15 @@
   font-family: var(--font-mono);
   font-size: 0.6875rem;
 }
+
+/* Token cell: symbol/name above the contract link, never instead of it. */
+.token-cell {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.token-symbol {
+  font-weight: 650;
+  font-size: 0.8125rem;
+}

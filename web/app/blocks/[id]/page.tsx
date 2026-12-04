@@ -14,14 +14,7 @@ import { DataTable, NumberCell, WeiCell } from "@/components/table";
 import { Field, FieldList } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
 import { getBlock } from "@/lib/api";
-import {
-  MISSING,
-  formatBytes,
-  formatCount,
-  formatIntegerString,
-  formatTimestamp,
-  formatWei,
-} from "@/lib/format";
+import { MISSING, formatBytes, formatCount, formatIntegerString, formatTimestamp, formatGwei } from "@/lib/format";
 import { blockHref } from "@/lib/routes";
 import type { BlockDetailResponse } from "@/lib/types";
 
@@ -143,7 +136,7 @@ async function BlockDetail({ id }: { id: string }) {
             <IntegerText value={block.gas_limit} />
           </Field>
           <Field label="Base fee">
-            <span className="mono">{formatWei(block.base_fee)}</span>
+            <span className="mono">{formatGwei(block.base_fee)}</span>
           </Field>
           <Field label="Producer">
             {block.miner ? <AddressLink address={block.miner} /> : <span className="muted">—</span>}

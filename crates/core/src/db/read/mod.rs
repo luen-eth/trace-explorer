@@ -363,10 +363,20 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
     .await?;
 
     let transfer_rows = sqlx::query(
-        "SELECT standard, kind, token, from_addr, to_addr, amount, token_id, operator,
-                batch_index, log_index
-         FROM token_transfers WHERE instance_id = $1 AND tx_hash = $2 AND block_hash = $3
-         ORDER BY log_index, batch_index",
+        "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
+                tt.token_id, tt.operator, tt.batch_index, tt.log_index,
+                tm.symbol, tm.name, tm.decimals
+         FROM token_transfers tt
+         LEFT JOIN LATERAL (
+           SELECT t.symbol, t.name, t.decimals
+           FROM token_contracts t
+           WHERE t.instance_id = tt.instance_id AND t.address = tt.token
+           ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
+                    t.detection_block DESC NULLS LAST
+           LIMIT 1
+         ) tm ON true
+         WHERE tt.instance_id = $1 AND tt.tx_hash = $2 AND tt.block_hash = $3
+         ORDER BY tt.log_index, tt.batch_index",
     )
     .bind(instance_id)
     .bind(hash.as_slice())
@@ -386,6 +396,9 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
                 "token_id": dec(opt_dec(t, "token_id").as_ref()),
                 "operator": addr_opt(t.try_get::<Option<Vec<u8>>, _>("operator").ok().flatten().as_deref()),
                 "batch_index": t.get::<i32, _>("batch_index"),
+                "symbol": t.try_get::<Option<String>, _>("symbol").ok().flatten(),
+                "name": t.try_get::<Option<String>, _>("name").ok().flatten(),
+                "decimals": t.try_get::<Option<i32>, _>("decimals").ok().flatten(),
             })
         })
         .collect();

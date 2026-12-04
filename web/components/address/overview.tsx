@@ -8,7 +8,7 @@ import { HashLink } from "@/components/hash-link";
 import { Field, FieldList, StatCard } from "@/components/stat-card";
 import { NotIndexedState } from "@/components/empty-state";
 import { getAddressCached } from "@/lib/api";
-import { MISSING, formatInt, formatWei } from "@/lib/format";
+import { MISSING, formatInt, formatNative } from "@/lib/format";
 import { contractPath, nftCollectionPath, nftTokenPath, tokenPath } from "@/lib/routes";
 import type { AddressResponse } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
@@ -83,7 +83,7 @@ export async function AddressOverview({ address }: { address: string }) {
         ) : (
           <FieldList>
             <Field label="Balance" wide>
-              <span className="mono balance-value">{formatWei(native.balance)}</span>
+              <span className="mono balance-value">{formatNative(native.balance)}</span>
             </Field>
             <Field label="Read at block">
               <span className="mono">

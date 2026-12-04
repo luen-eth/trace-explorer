@@ -118,12 +118,21 @@ pub async fn address_token_transfers(
     cursor: Option<(i64, i64)>,
 ) -> Result<Value> {
     let rows = sqlx::query(
-        "SELECT standard, kind, token, from_addr, to_addr, amount, token_id, batch_index,
-                tx_hash, block_number, block_hash, log_index
-         FROM token_transfers
-         WHERE instance_id=$1 AND canonical AND (from_addr=$2 OR to_addr=$2)
-           AND ($3::bigint IS NULL OR (block_number, log_index) < ($3, $4))
-         ORDER BY block_number DESC, log_index DESC, batch_index DESC LIMIT $5",
+        "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
+                tt.token_id, tt.batch_index, tt.tx_hash, tt.block_number, tt.block_hash,
+                tt.log_index, tm.symbol, tm.name, tm.decimals
+         FROM token_transfers tt
+         LEFT JOIN LATERAL (
+           SELECT t.symbol, t.name, t.decimals
+           FROM token_contracts t
+           WHERE t.instance_id = tt.instance_id AND t.address = tt.token
+           ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
+                    t.detection_block DESC NULLS LAST
+           LIMIT 1
+         ) tm ON true
+         WHERE tt.instance_id=$1 AND tt.canonical AND (tt.from_addr=$2 OR tt.to_addr=$2)
+           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index) < ($3, $4))
+         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $5",
     )
     .bind(instance_id)
     .bind(address.as_slice())
@@ -146,6 +155,9 @@ pub async fn address_token_transfers(
                 "amount": dec(opt_dec(t, "amount").as_ref()),
                 "token_id": dec(opt_dec(t, "token_id").as_ref()),
                 "batch_index": t.get::<i32, _>("batch_index"),
+                "symbol": t.try_get::<Option<String>, _>("symbol").ok().flatten(),
+                "name": t.try_get::<Option<String>, _>("name").ok().flatten(),
+                "decimals": t.try_get::<Option<i32>, _>("decimals").ok().flatten(),
                 "tx_hash": hashv(&t.get::<Vec<u8>, _>("tx_hash")),
                 "block_number": t.get::<i64, _>("block_number"),
                 "block_hash": hashv(&t.get::<Vec<u8>, _>("block_hash")),
@@ -435,12 +447,21 @@ pub async fn token_transfers(
     cursor: Option<(i64, i64)>,
 ) -> Result<Value> {
     let rows = sqlx::query(
-        "SELECT standard, kind, token, from_addr, to_addr, amount, token_id, batch_index,
-                tx_hash, block_number, block_hash, log_index
-         FROM token_transfers
-         WHERE instance_id=$1 AND token=$2 AND canonical
-           AND ($3::bigint IS NULL OR (block_number, log_index) < ($3, $4))
-         ORDER BY block_number DESC, log_index DESC, batch_index DESC LIMIT $5",
+        "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
+                tt.token_id, tt.batch_index, tt.tx_hash, tt.block_number, tt.block_hash,
+                tt.log_index, tm.symbol, tm.name, tm.decimals
+         FROM token_transfers tt
+         LEFT JOIN LATERAL (
+           SELECT t.symbol, t.name, t.decimals
+           FROM token_contracts t
+           WHERE t.instance_id = tt.instance_id AND t.address = tt.token
+           ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
+                    t.detection_block DESC NULLS LAST
+           LIMIT 1
+         ) tm ON true
+         WHERE tt.instance_id=$1 AND tt.token=$2 AND tt.canonical
+           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index) < ($3, $4))
+         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $5",
     )
     .bind(instance_id)
     .bind(token.as_slice())
@@ -463,6 +484,9 @@ pub async fn token_transfers(
                 "amount": dec(opt_dec(t, "amount").as_ref()),
                 "token_id": dec(opt_dec(t, "token_id").as_ref()),
                 "batch_index": t.get::<i32, _>("batch_index"),
+                "symbol": t.try_get::<Option<String>, _>("symbol").ok().flatten(),
+                "name": t.try_get::<Option<String>, _>("name").ok().flatten(),
+                "decimals": t.try_get::<Option<i32>, _>("decimals").ok().flatten(),
                 "tx_hash": hashv(&t.get::<Vec<u8>, _>("tx_hash")),
                 "block_number": t.get::<i64, _>("block_number"),
                 "block_hash": hashv(&t.get::<Vec<u8>, _>("block_hash")),

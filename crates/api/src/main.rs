@@ -262,11 +262,36 @@ async fn ready(State(s): State<AppState>) -> Response {
 }
 
 async fn status(State(s): State<AppState>) -> ApiResult<Json<Value>> {
-    read::status(&s.pool, s.instance_id).await.map(Json).map_err(internal)
+    let mut value = read::status(&s.pool, s.instance_id).await.map_err(internal)?;
+    attach_native(&mut value, &s.cfg);
+    Ok(Json(value))
+}
+
+/// The native asset is chain identity (mainnet ETH, 18 decimals), exposed so
+/// the UI never has to invent a symbol.
+fn attach_native(value: &mut Value, cfg: &Config) {
+    if let Some(obj) = value.get_mut("chain").and_then(|c| c.as_object_mut()) {
+        obj.insert(
+            "native".to_string(),
+            Json_native(&cfg.native_symbol, cfg.native_decimals),
+        );
+    }
+}
+
+fn Json_native(symbol: &str, decimals: u32) -> Value {
+    serde_json::json!({
+        "symbol": symbol,
+        "decimals": decimals,
+        "source": "NATIVE_SYMBOL / NATIVE_DECIMALS (Ethereum mainnet native is ETH, 18 decimals)",
+    })
 }
 
 async fn meta(State(s): State<AppState>) -> ApiResult<Json<Value>> {
-    read::meta(&s.pool, s.instance_id).await.map(Json).map_err(internal)
+    let mut value = read::meta(&s.pool, s.instance_id).await.map_err(internal)?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("native".to_string(), Json_native(&s.cfg.native_symbol, s.cfg.native_decimals));
+    }
+    Ok(Json(value))
 }
 
 async fn blocks(
@@ -507,6 +532,21 @@ async fn token_detail(
             .execute(&s.pool)
             .await
             .map_err(|e| internal(anyhow::anyhow!(e)))?;
+            if info.standard != explorer_core::decode::Standard::Erc20 {
+                // The shape classified earlier rows as ERC-20; the detected
+                // standard is what the token really is (for example a wrapped
+                // native token), so the rows follow it.
+                sqlx::query(
+                    "UPDATE token_transfers SET standard=$3
+                     WHERE instance_id=$1 AND token=$2 AND standard='erc20'",
+                )
+                .bind(s.instance_id)
+                .bind(a.as_slice())
+                .bind(info.standard.as_str())
+                .execute(&s.pool)
+                .await
+                .map_err(|e| internal(anyhow::anyhow!(e)))?;
+            }
             read::tokens::token_detail(&s.pool, s.instance_id, &a)
                 .await
                 .map_err(internal)?

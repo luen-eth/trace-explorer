@@ -33,6 +33,10 @@ pub struct Config {
     /// Probing exotic methods can be slow on a public endpoint; a run may
     /// skip it and say so instead of claiming the node supports them.
     pub probe_capabilities: bool,
+    /// The chain's native asset. Ethereum mainnet is ETH with 18 decimals;
+    /// this is chain identity, not a price.
+    pub native_symbol: String,
+    pub native_decimals: u32,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -109,6 +113,8 @@ impl Config {
             api_port: env_u64("API_PORT", 8080)? as u16,
             metrics_detail: env_or("METRICS_DETAIL", "true") != "false",
             probe_capabilities: env_or("PROBE_CAPABILITIES", "true") != "false",
+            native_symbol: env_or("NATIVE_SYMBOL", "ETH"),
+            native_decimals: env_u64("NATIVE_DECIMALS", 18)?.min(77) as u32,
         })
     }
 

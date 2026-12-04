@@ -1,13 +1,14 @@
 import { AddressLink } from "@/components/address-link";
 import { HashLink } from "@/components/hash-link";
 import { DataTable } from "@/components/table";
+import { Amount } from "@/components/amount";
 import { MISSING } from "@/lib/format";
 import type { TokenTransfer } from "@/lib/types";
 
 /**
- * Token transfer rows. `amount` is shown raw: this component does not know the
- * token's decimals, so it never rescales the value. Token pages show scaled
- * amounts with the token's own decimals.
+ * Token transfer rows. The token's own `symbol`, `name` and `decimals` are
+ * joined by the API; the amount is scaled with those digits, and a token whose
+ * decimals could not be read shows the raw value with an explicit label.
  */
 export function TransfersTable({
   transfers,
@@ -42,11 +43,28 @@ export function TransfersTable({
             </td>
           ) : null}
           <td>
-            <AddressLink address={transfer.token} />
+            <span className="token-cell">
+              {transfer.name || transfer.symbol ? (
+                <span className="token-symbol" title={`${transfer.name ?? ""}${transfer.name && transfer.symbol ? " (" + transfer.symbol + ")" : transfer.symbol ?? ""}`}>
+                  {transfer.name && transfer.symbol && transfer.name !== transfer.symbol
+                    ? `${transfer.name} (${transfer.symbol})`
+                    : transfer.name ?? transfer.symbol}
+                </span>
+              ) : (
+                <span className="token-symbol muted">token not detected</span>
+              )}
+              <AddressLink address={transfer.token} />
+            </span>
           </td>
           <td>{transfer.from ? <AddressLink address={transfer.from} /> : <span className="muted">mint</span>}</td>
           <td>{transfer.to ? <AddressLink address={transfer.to} /> : <span className="muted">burn</span>}</td>
-          <td className="col-right mono">{transfer.amount ?? MISSING}</td>
+          <td className="col-right">
+            {typeof transfer.decimals === "number" ? (
+              <Amount value={transfer.amount} decimals={transfer.decimals} symbol={transfer.symbol} />
+            ) : (
+              <span className="mono">{transfer.amount ?? MISSING}</span>
+            )}
+          </td>
           <td className="col-right mono">
             {transfer.token_id ?? MISSING}
             {typeof transfer.batch_index === "number" ? (

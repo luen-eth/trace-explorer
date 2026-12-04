@@ -16,7 +16,7 @@ export function Footer() {
           <Link href="/logs">Event logs</Link>
         </nav>
         <p className="footer-line footer-muted">
-          Amounts are shown in base units (wei) or with the token&apos;s own decimals.
+          Native values are shown in ETH; token amounts use the token&apos;s own decimals and symbol.
           No fiat or token price is displayed anywhere on this site.
         </p>
       </div>

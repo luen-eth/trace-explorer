@@ -339,6 +339,10 @@ export interface TokenTransfer {
   amount?: Nullable<string>;
   token_id?: Nullable<string>;
   batch_index?: Nullable<number>;
+  /** Token metadata joined by the API; null when the token is not detected. */
+  symbol?: Nullable<string>;
+  name?: Nullable<string>;
+  decimals?: Nullable<number>;
   tx_hash?: Nullable<string>;
   block_number?: Nullable<number>;
 }

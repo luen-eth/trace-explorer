@@ -1,7 +1,7 @@
 import { AddressLink } from "@/components/address-link";
 
 import { Badge, type BadgeTone } from "@/components/badge";
-import { MISSING, formatWei } from "@/lib/format";
+import { MISSING, formatNative } from "@/lib/format";
 import type { TraceFrame, TraceInfo } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
 
@@ -38,7 +38,7 @@ function FrameRow({ frame, index }: { frame: TraceFrame; index: number }) {
           </span>
           {frame.to ? <AddressLink address={frame.to} /> : <span className="muted">{MISSING}</span>}
         </span>
-        <span className="mono trace-value">value {formatWei(frame.value)}</span>
+        <span className="mono trace-value">value {formatNative(frame.value)}</span>
         <span className="trace-badges">
           {failed ? (
             <Badge tone="bad" title={frame.error ?? "The frame did not complete"}>

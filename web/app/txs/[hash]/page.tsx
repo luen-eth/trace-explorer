@@ -16,15 +16,7 @@ import { LogsTable } from "@/components/tx/logs-table";
 import { TraceTree } from "@/components/tx/trace-tree";
 import { TransfersTable } from "@/components/tx/transfers-table";
 import { getBlock, getTransaction } from "@/lib/api";
-import {
-  MISSING,
-  formatCount,
-  formatFeeBreakdown,
-  formatIntegerString,
-  formatInt,
-  formatTimestamp,
-  formatWei,
-} from "@/lib/format";
+import { MISSING, formatCount, formatFeeBreakdown, formatIntegerString, formatInt, formatTimestamp, formatNative, formatGwei } from "@/lib/format";
 import { blockPath } from "@/lib/routes";
 import type { TransactionDetailResponse } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
@@ -186,12 +178,12 @@ async function TransactionDetailView({ hash }: { hash: string }) {
           </Field>
           <Field label="Value">
             <span className="mono">
-              {formatWei(tx.value)}{" "}
+              {formatNative(tx.value)}{" "}
               {tx.value_hex ? <span className="muted">({tx.value_hex})</span> : null}
             </span>
           </Field>
           <Field label="Fee">
-            <span className="mono">{formatWei(tx.fee)}</span>
+            <span className="mono">{formatNative(tx.fee)}</span>
           </Field>
           <Field label="Nonce">
             <IntText value={tx.nonce} />
@@ -230,25 +222,25 @@ async function TransactionDetailView({ hash }: { hash: string }) {
             <span className="mono formula">{fee.formula}</span>
           </Field>
           <Field label="Reported fee">
-            <span className="mono">{formatWei(tx.fee)}</span>
+            <span className="mono">{formatNative(tx.fee)}</span>
           </Field>
           <Field label="Gas limit">
             <IntText value={tx.gas_limit} />
           </Field>
           <Field label="Gas price">
-            <IntText value={tx.gas_price} />
+            <span className="mono">{formatGwei(tx.gas_price)}</span>
           </Field>
           <Field label="Max fee per gas">
-            <IntText value={tx.max_fee_per_gas} />
+            <span className="mono">{formatGwei(tx.max_fee_per_gas)}</span>
           </Field>
           <Field label="Max priority fee">
-            <IntText value={tx.max_priority_fee_per_gas} />
+            <span className="mono">{formatGwei(tx.max_priority_fee_per_gas)}</span>
           </Field>
           <Field label="L1 data fee">
-            <span className="mono">{formatWei(breakdown?.l1_data_fee)}</span>
+            <span className="mono">{formatNative(breakdown?.l1_data_fee)}</span>
           </Field>
           <Field label="Blob fee">
-            <span className="mono">{formatWei(breakdown?.blob_fee)}</span>
+            <span className="mono">{formatNative(breakdown?.blob_fee)}</span>
           </Field>
         </FieldList>
         <p className="panel-note">

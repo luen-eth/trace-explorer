@@ -1,11 +1,12 @@
 // Display formatting for EVM values. All arithmetic uses bigint: nothing here
 // ever calls Number()/parseFloat() on a wei or token amount.
 //
-// Native amounts are shown in wei (grouped decimal digits) because the API does
-// not expose a native symbol or native decimals: the only other rendering is an
-// explicit division by 1e18 labelled as such. Token amounts use the token's own
+// Native amounts are shown in the chain's native asset (ETH, 18 decimals on
+// Ethereum mainnet) from `lib/native.ts`. Token amounts use the token's own
 // `decimals` and `symbol`; a missing decimals value is shown as unknown, never
 // as 18.
+
+import { NATIVE_DECIMALS, NATIVE_SYMBOL } from "./native";
 
 export const MISSING = "—";
 
@@ -88,9 +89,30 @@ export function formatTokenAmount(
   return trimmed.length > 0 ? `${whole}.${trimmed}` : whole;
 }
 
+function formatIntStringish(value: string | null | undefined): string {
+  const grouped = formatIntegerString(value);
+  return grouped === null ? MISSING : grouped;
+}
+
 export function formatWei(value: string | null | undefined): string {
   const grouped = formatIntegerString(value);
   return grouped === null ? MISSING : `${grouped} wei`;
+}
+
+/**
+ * Native value in the chain's own unit, for example "0.069828196404318617 ETH".
+ * Exact bigint division by the native decimals; a value that only has digits
+ * past the display precision is shown in full rather than rounded to zero.
+ */
+export function formatNative(
+  value: string | null | undefined,
+  symbol: string = NATIVE_SYMBOL,
+  decimals: number = NATIVE_DECIMALS,
+  maxFractionDigits = 6,
+): string {
+  const scaled = formatTokenAmount(value, decimals, maxFractionDigits);
+  if (scaled === null) return MISSING;
+  return `${scaled} ${symbol}`;
 }
 
 /** Wei rendered as gwei (10^9 wei), a unit that is not a chain assumption. */
@@ -156,13 +178,16 @@ export function formatFeeBreakdown(
       : null;
 
   if (used === null || price === null) {
-    return { product: MISSING, formula: `${formatWei(gasUsed)} × ${formatWei(effectiveGasPrice)}` };
+    return {
+      product: MISSING,
+      formula: `${formatIntStringish(gasUsed)} gas × ${formatGwei(effectiveGasPrice) ?? MISSING}`,
+    };
   }
 
   const product = used * price;
   return {
-    product: `${formatWei(product.toString(10))} (${formatGwei(product.toString(10)) ?? MISSING})`,
-    formula: `${formatWei(gasUsed)} × ${formatWei(effectiveGasPrice)}`,
+    product: formatNative(product.toString(10)),
+    formula: `${groupDigits(used.toString(10))} gas × ${formatGwei(effectiveGasPrice) ?? MISSING}`,
   };
 }
 
