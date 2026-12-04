@@ -1,0 +1,177 @@
+name: ethereum-pos-explorer
+
+# A local post-merge (Ethereum 2.0 era) devnet in Docker, indexed from block 0.
+#
+#   docker compose -f docker-compose.pos.yml up --build -d
+#
+# Anvil runs a post-merge EVM with the Prague hardfork, mines one block per
+# second from genesis, and exposes `debug_traceTransaction`, `trace_*` and
+# `eth_getBlockReceipts`. It has no beacon chain: consensus-layer data (slots,
+# epochs, finality) is not part of this devnet and the explorer says so.
+
+x-rust: &rust
+  build:
+    context: .
+    dockerfile: docker/rust.Dockerfile
+  image: evm-explorer/rust:${IMAGE_TAG:-pos}
+  restart: unless-stopped
+  environment:
+    RUST_LOG: ${RUST_LOG:-info}
+    DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    RPC_HTTP_URL: http://anvil:8545
+    CHAIN_LABEL: ethereum-pos-devnet
+    START_BLOCK: "0"
+    POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-500}
+    FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
+    RPC_BATCH_SIZE: ${RPC_BATCH_SIZE:-20}
+    TRACE_ENABLED: "true"
+    TRACE_CONCURRENCY: ${TRACE_CONCURRENCY:-4}
+    ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-4}
+    METADATA_CONCURRENCY: ${METADATA_CONCURRENCY:-2}
+    PROBE_CAPABILITIES: "true"
+
+services:
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:latest
+    restart: unless-stopped
+    # The image entrypoint is `sh -c`; a single argument keeps the flags in the
+    # script instead of turning them into shell positionals.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "anvil --host 0.0.0.0 --port 8545 --block-time 1 --hardfork prague --chain-id 1337 --accounts 10 --balance 10000 --steps-tracing"
+    ports:
+      - "127.0.0.1:${POS_RPC_PORT:-8547}:8545"
+    healthcheck:
+      test: ["CMD-SHELL", "cast block-number --rpc-url http://127.0.0.1:8545 >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: explorer
+      POSTGRES_PASSWORD: explorer
+      POSTGRES_DB: explorer
+    volumes:
+      - pgdata-pos:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U explorer -d explorer"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  migrate:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-api"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      RPC_HTTP_URL: http://anvil:8545
+      API_BIND: 0.0.0.0
+      API_PORT: 8080
+      CHAIN_LABEL: ethereum-pos-devnet
+    ports:
+      - "127.0.0.1:${POS_API_PORT:-8084}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      anvil:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  indexer:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-indexer"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      RPC_HTTP_URL: http://anvil:8545
+      CHAIN_LABEL: ethereum-pos-devnet
+      START_BLOCK: "0"
+      POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-500}
+      FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
+      RPC_BATCH_SIZE: ${RPC_BATCH_SIZE:-20}
+      TRACE_ENABLED: "true"
+      TRACE_CONCURRENCY: ${TRACE_CONCURRENCY:-4}
+      ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-4}
+      PROBE_CAPABILITIES: "true"
+      HEALTH_PORT: 8081
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      anvil:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: evm-explorer/web:${IMAGE_TAG:-pos}
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${POS_FRONTEND_PORT:-3004}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  fixtures:
+    <<: *rust
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/explorer-fixtures"]
+    command: ["scenario", "--manifest", "/manifest/pos.json"]
+    environment:
+      FIXTURE_RPC_URL: http://anvil:8545
+      RPC_HTTP_URL: http://anvil:8545
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    volumes:
+      - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
+    depends_on:
+      anvil:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata-pos:

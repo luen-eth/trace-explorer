@@ -40,6 +40,20 @@ It indexes blocks 99 000 → 100 000 on a public RPC and stops at 100 000
 `START_BLOCK=0 END_BLOCK=` with an archive endpoint; what the public node could
 and could not do is measured in [docs/mainnet.md](docs/mainnet.md).
 
+### Local post-merge devnet from block 0
+
+```bash
+docker compose -f docker-compose.pos.yml up --build -d
+# frontend http://localhost:3004 · API http://localhost:8084 · RPC http://localhost:8547
+```
+
+Anvil (Foundry) runs a post-merge EVM with the Prague hardfork, mines one block
+per second from genesis, and the explorer indexes it from block 0. Unlike
+Ganache, this node supports `callTracer`, `trace_*`, `debug_traceBlockByNumber`,
+`eth_getBlockReceipts` and `txpool_status`: the capability probe records 26
+supported, 0 unsupported. It is an execution-layer devnet, not a beacon chain,
+so slots/epochs/finality stay absent. Details in [docs/pos.md](docs/pos.md).
+
 ### Point it at an existing node
 
 ```bash
@@ -181,6 +195,7 @@ docs               architecture, coverage, acceptance, performance, limitations
 * [Performance](docs/performance.md)
 * [Limitations](docs/limitations.md)
 * [Mainnet run](docs/mainnet.md)
+* [Local post-merge devnet](docs/pos.md)
 * [HTTP/JSON contract](docs/api.md)
 
 ## License
