@@ -1,7 +1,7 @@
 // URL helpers: every filter and every cursor lives in the query string, so a
 // page is always reproducible from its URL and linkable.
 
-import type { AddressTab } from "./types";
+import type { AddressTab, TxTab } from "./types";
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -152,6 +152,24 @@ export const ADDRESS_TABS: { id: AddressTab; label: string }[] = [
 export function parseAddressTab(value: string | undefined): AddressTab {
   const match = ADDRESS_TABS.find((tab) => tab.id === value);
   return match ? match.id : "transactions";
+}
+
+export const TX_TABS: { id: TxTab; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "internal", label: "Internal calls" },
+  { id: "logs", label: "Logs" },
+  { id: "transfers", label: "Token transfers" },
+  { id: "state", label: "State" },
+  { id: "advanced", label: "Advanced" },
+];
+
+export function parseTxTab(value: string | undefined): TxTab {
+  const match = TX_TABS.find((tab) => tab.id === value);
+  return match ? match.id : "overview";
+}
+
+export function txTabPath(hash: string, tab: TxTab): string {
+  return buildHref(txPath(hash), { tab: tab === "overview" ? undefined : tab });
 }
 
 export const NAV_LINKS: { href: string; label: string }[] = [

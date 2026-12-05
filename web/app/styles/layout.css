@@ -132,6 +132,50 @@
   font-size: 0.8125rem;
 }
 
+/* Collapsible "more details" region (block page, state diff storage). */
+.panel-more {
+  margin-top: 0.75rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.5rem;
+}
+
+.panel-more > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  list-style: none;
+}
+
+.panel-more > summary::before {
+  content: "▸ ";
+}
+
+.panel-more[open] > summary::before {
+  content: "▾ ";
+}
+
+.panel-more > summary:hover {
+  color: var(--text);
+}
+
+.panel-more > .fields,
+.panel-more > FieldList {
+  margin-top: 0.6rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .count {
   padding: 0.05rem 0.4rem;
   background: var(--surface-2);

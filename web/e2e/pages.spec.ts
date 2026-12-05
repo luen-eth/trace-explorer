@@ -70,6 +70,29 @@ test.describe("pages and states", () => {
     await expect(page.getByTestId("page-title")).toContainText("Address");
   });
 
+  test("transaction tabs are links, and the State tab only appears when the node serves a diff", async ({ page }) => {
+    await page.goto("/txs");
+    const state = await settle(page);
+    test.skip(state !== "data", `backend not available here (state: ${state})`);
+
+    const firstTx = page.locator("table.data-table a[href*='/txs/0x']").first();
+    await firstTx.click();
+    await expect(page.getByTestId("tx-title")).toBeVisible();
+
+    const tabs = page.getByRole("navigation", { name: "Transaction sections" });
+    await expect(tabs.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+
+    // The State tab is conditional: present only when the node returned a diff.
+    const stateTab = tabs.getByRole("link", { name: "State" });
+    const stateCount = await stateTab.count();
+    test.skip(stateCount === 0, "node does not serve a prestate diff on this stack");
+
+    await stateTab.click();
+    await expect(page).toHaveURL(/tab=state/);
+    await expect(page.getByTestId("tx-state-diff")).toBeVisible();
+    await expect(page.getByTestId("state-diff-unavailable")).toHaveCount(0);
+  });
+
   test("backend error state offers a retry", async ({ page }) => {
     await page.goto("/");
     const state = await settle(page);

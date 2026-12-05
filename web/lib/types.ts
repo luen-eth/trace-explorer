@@ -380,6 +380,28 @@ export interface TransactionDetailResponse {
   token_transfers?: TokenTransfer[];
 }
 
+/** One account touched by the transaction, per the node's prestate tracer. */
+export interface StateDiffAccount {
+  address: string;
+  balance?: { before?: string | null; after?: string | null; state?: string };
+  nonce?: { before?: string | null; after?: string | null; state?: string };
+  code?: { before?: string | null; after?: string | null; state?: string };
+  storage?: Array<{ key: string; before?: string | null; after?: string | null; state?: string }>;
+}
+
+/**
+ * The state-diff answer. `supported: false` carries the node's own reason;
+ * the UI must never render a diff the node did not return.
+ */
+export interface StateDiffResponse {
+  supported: boolean;
+  reason?: string;
+  tracer?: string;
+  diffMode?: boolean;
+  block_number?: number;
+  accounts?: StateDiffAccount[];
+}
+
 /* --------------------------------------------------------------- addresses */
 
 export interface AddressInfo {
@@ -455,6 +477,15 @@ export type AddressTab =
   | "nfts"
   | "creations"
   | "logs";
+
+/** Transaction page tabs; the "state" tab only renders when the node returns a diff. */
+export type TxTab =
+  | "overview"
+  | "internal"
+  | "logs"
+  | "transfers"
+  | "state"
+  | "advanced";
 
 /**
  * Rows of the address sub-resources. The contract in docs/api.md only pins the

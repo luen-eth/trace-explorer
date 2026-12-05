@@ -14,6 +14,7 @@ use explorer_core::rpc::RpcClient;
 use explorer_core::util::*;
 use futures::StreamExt;
 use serde_json::{json, Value};
+use sqlx::Row;
 use sqlx::PgPool;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
@@ -160,6 +161,7 @@ async fn main() -> Result<()> {
         .route("/api/v1/blocks/{id}", get(block_detail))
         .route("/api/v1/transactions", get(transactions))
         .route("/api/v1/transactions/{hash}", get(tx_detail))
+        .route("/api/v1/transactions/{hash}/state-diff", get(tx_state_diff))
         .route("/api/v1/addresses/{address}", get(address_detail))
         .route("/api/v1/addresses/{address}/transactions", get(address_transactions))
         .route("/api/v1/addresses/{address}/internal", get(address_internal))
@@ -343,6 +345,194 @@ async fn tx_detail(State(s): State<AppState>, Path(hash): Path<String>) -> ApiRe
         .map_err(internal)?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("transaction"))
+}
+
+/// State diff via the node's prestate tracer. The explorer never invents a
+/// diff: when the node cannot serve one, the answer says so with the node's
+/// own reason, exactly like every other capability.
+async fn tx_state_diff(
+    State(s): State<AppState>,
+    Path(hash): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let h = parse_b256(&hash)
+        .ok_or_else(|| ApiError::bad_request("transaction hash must be 32 bytes of hex"))?;
+    let row = sqlx::query(
+        "SELECT block_number FROM transactions
+         WHERE instance_id = $1 AND hash = $2 AND canonical = true LIMIT 1",
+    )
+    .bind(s.instance_id)
+    .bind(h.as_slice())
+    .fetch_optional(&s.pool)
+    .await
+    .map_err(|e| internal(anyhow::Error::new(e)))?;
+    let Some(row) = row else {
+        return Err(ApiError::not_found("transaction"));
+    };
+    let block_number: i64 = row.get("block_number");
+
+    let traced = s
+        .rpc
+        .call(
+            "debug_traceTransaction",
+            json!([
+                format!("0x{}", hex::encode(h.as_slice())),
+                {"tracer": "prestateTracer", "tracerConfig": {"diffMode": true}}
+            ]),
+        )
+        .await;
+
+    let value = match traced {
+        Err(e) if e.is_unavailable() => json!({
+            "supported": false,
+            "reason": format!("the node does not provide a prestate tracer: {}", e.detail()),
+        }),
+        Err(e) => json!({
+            "supported": false,
+            "reason": format!("the node rejected the prestate trace request: {}", e.detail()),
+        }),
+        Ok(v) => match normalize_prestate_diff(&v) {
+            Some((diff_mode, accounts)) => json!({
+                "supported": true,
+                "tracer": "prestateTracer",
+                "diffMode": diff_mode,
+                "block_number": block_number,
+                "accounts": accounts,
+            }),
+            None => json!({
+                "supported": false,
+                "reason": "the node returned a response that is not a prestate state map (it may have ignored the tracer option)",
+            }),
+        },
+    };
+    Ok(Json(value))
+}
+
+/// Normalise a `prestateTracer` result. Nodes disagree on the shape:
+/// geth returns a flat address map whose fields are `[before, after]` pairs;
+/// Anvil returns `{"pre": {...}, "post": {...}}` state snapshots; a node that
+/// ignores the config returns a plain prestate map with no "before" values.
+/// Returns `None` when the payload is not a prestate answer at all.
+fn normalize_prestate_diff(v: &Value) -> Option<(bool, Vec<Value>)> {
+    let obj = v.as_object()?;
+    // A structLogs/callTracer answer (nodes that ignore the tracer option) has
+    // none of the prestate fields and must not be presented as a diff.
+    if obj.contains_key("structLogs") || obj.contains_key("calls") || obj.contains_key("gas") {
+        return None;
+    }
+    // Anvil style: separate pre and post snapshots.
+    if obj.get("pre").is_some() || obj.get("post").is_some() {
+        let pre = obj.get("pre").and_then(|p| p.as_object()).cloned().unwrap_or_default();
+        let post = obj.get("post").and_then(|p| p.as_object()).cloned().unwrap_or_default();
+        let accounts = merge_pre_post(&pre, &post);
+        return Some((true, accounts));
+    }
+    let mut diff_mode = false;
+    let mut accounts = Vec::new();
+    for (address, entry) in obj {
+        let entry = entry.as_object()?;
+        let mut account = json!({"address": address});
+        let mut has = false;
+        for field in ["balance", "nonce", "code"] {
+            if let Some(val) = entry.get(field) {
+                has = true;
+                if let Some(pair) = val.as_array().filter(|a| a.len() == 2) {
+                    diff_mode = true;
+                    account[field] = json!({"before": pair[0], "after": pair[1]});
+                } else {
+                    account[field] = json!({"state": val});
+                }
+            }
+        }
+        if let Some(storage) = entry.get("storage").and_then(|s| s.as_object()) {
+            let mut changes = Vec::new();
+            for (key, val) in storage {
+                has = true;
+                if let Some(pair) = val.as_array().filter(|a| a.len() == 2) {
+                    diff_mode = true;
+                    changes.push(json!({"key": key, "before": pair[0], "after": pair[1]}));
+                } else {
+                    changes.push(json!({"key": key, "state": val}));
+                }
+            }
+            if !changes.is_empty() {
+                account["storage"] = Value::Array(changes);
+            }
+        }
+        if has {
+            accounts.push(account);
+        }
+    }
+    if accounts.is_empty() {
+        return None;
+    }
+    Some((diff_mode, accounts))
+}
+
+/// Merge Anvil's `pre`/`post` snapshots into one account list. A field or
+/// account missing on one side is reported as `null`, never invented.
+fn merge_pre_post(
+    pre: &serde_json::Map<String, Value>,
+    post: &serde_json::Map<String, Value>,
+) -> Vec<Value> {
+    // An address can sit in both snapshots; it must appear exactly once.
+    let mut addrs: Vec<&String> = pre.keys().chain(post.keys()).collect();
+    addrs.sort();
+    addrs.dedup();
+    let mut accounts = Vec::new();
+    for addr in addrs {
+        let pre_e = pre.get(addr).and_then(|e| e.as_object());
+        let post_e = post.get(addr).and_then(|e| e.as_object());
+        let mut account = json!({"address": addr});
+        for field in ["balance", "nonce", "code"] {
+            let before = pre_e.and_then(|e| e.get(field)).filter(|v| !v.is_null());
+            let after = post_e.and_then(|e| e.get(field)).filter(|v| !v.is_null());
+            if before.is_some() || after.is_some() {
+                account[field] = json!({
+                    "before": before.map(hex_form),
+                    "after": after.map(hex_form),
+                });
+            }
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for side in [pre_e, post_e] {
+            if let Some(map) = side.and_then(|e| e.get("storage")).and_then(|s| s.as_object()) {
+                for k in map.keys() {
+                    if !keys.contains(k) {
+                        keys.push(k.clone());
+                    }
+                }
+            }
+        }
+        if !keys.is_empty() {
+            let changes: Vec<Value> = keys
+                .iter()
+                .map(|k| {
+                    let before = pre_e
+                        .and_then(|e| e.get("storage"))
+                        .and_then(|s| s.get(k))
+                        .filter(|v| !v.is_null());
+                    let after = post_e
+                        .and_then(|e| e.get("storage"))
+                        .and_then(|s| s.get(k))
+                        .filter(|v| !v.is_null());
+                    json!({"key": k, "before": before.map(hex_form), "after": after.map(hex_form)})
+                })
+                .collect();
+            account["storage"] = Value::Array(changes);
+        }
+        accounts.push(account);
+    }
+    accounts
+}
+
+/// The node's own value, as a hex string: Anvil sometimes sends a nonce as a
+/// JSON number, and the wire contract is decimal-or-hex strings, never floats.
+fn hex_form(v: &Value) -> Value {
+    match v {
+        Value::String(_) | Value::Array(_) => v.clone(),
+        Value::Number(n) => Value::String(format!("0x{:x}", n.as_u64().unwrap_or_default())),
+        other => Value::String(other.to_string()),
+    }
 }
 
 async fn address_detail(

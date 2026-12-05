@@ -115,6 +115,32 @@ canonical occurrence is returned; `occurrences` lists every block.
                       "token_id": "1", "batch_index": 0}]}
 ```
 
+## GET /api/v1/transactions/{hash}/state-diff
+
+The state diff, straight from the node's `prestateTracer` (queried with
+`diffMode`). The explorer never invents a diff: when the node cannot serve one
+— no prestate tracer, ignored tracer option, pruned state — the answer is
+`{"supported": false, "reason": …}` carrying the node's own words, and the UI
+does not show a State tab for that transaction.
+
+```json
+{"supported": true, "tracer": "prestateTracer", "diffMode": true,
+ "block_number": 30,
+ "accounts": [{"address": "0x…",
+               "balance": {"before": "0x…", "after": "0x…"},
+               "nonce": {"before": "0x…", "after": "0x…"},
+               "code": {"before": "0x…", "after": "0x…"},
+               "storage": [{"key": "0x…", "before": "0x…", "after": "0x…"}]}]}
+```
+
+A node that ignores `tracerConfig` and returns plain prestate values (no
+`[before, after]` pairs) is reported with `"diffMode": false` and plain
+`{"state": …}` fields; a response that is not a prestate answer at all is
+`{"supported": false}`. Nodes also disagree on the diff shape: geth returns a
+flat address map of `[before, after]` pairs, Anvil returns separate `pre` and
+`post` snapshots. Both are normalised to the account list above; a field
+missing on one side is `null`, never invented.
+
 ## GET /api/v1/addresses/{address}
 
 ```json

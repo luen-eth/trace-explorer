@@ -262,6 +262,33 @@ pub async fn probe(client: &RpcClient) -> Vec<Capability> {
                 Err(e) => Capability::unknown("debug_traceTransaction", "structLogs", Some(e.detail())),
             };
             caps.push(struct_cap);
+
+            // prestateTracer powers the state-diff view; probe it with the same
+            // sample transaction so the capability table tells the truth.
+            let prestate = client
+                .call(
+                    "debug_traceTransaction",
+                    json!([tx, {"tracer": "prestateTracer", "tracerConfig": {"diffMode": true}}]),
+                )
+                .await;
+            let prestate_cap = match &prestate {
+                Ok(v) if v.as_object().is_some_and(|o| !o.is_empty())
+                    && v.get("structLogs").is_none()
+                    && v.get("calls").is_none() =>
+                {
+                    Capability::supported("debug_traceTransaction", "prestateTracer", None::<String>)
+                }
+                Ok(_) => Capability::unsupported(
+                    "debug_traceTransaction",
+                    "prestateTracer",
+                    Some("node did not return a prestate state map".into()),
+                ),
+                Err(e) if e.is_unavailable() => {
+                    Capability::unsupported("debug_traceTransaction", "prestateTracer", Some(e.detail()))
+                }
+                Err(e) => Capability::unknown("debug_traceTransaction", "prestateTracer", Some(e.detail())),
+            };
+            caps.push(prestate_cap);
         } else {
             caps.push(Capability::unknown(
                 "debug_traceTransaction",
@@ -271,6 +298,11 @@ pub async fn probe(client: &RpcClient) -> Vec<Capability> {
             caps.push(Capability::unknown(
                 "debug_traceTransaction",
                 "structLogs",
+                Some("no sample transaction available to probe with".into()),
+            ));
+            caps.push(Capability::unknown(
+                "debug_traceTransaction",
+                "prestateTracer",
                 Some("no sample transaction available to probe with".into()),
             ));
         }

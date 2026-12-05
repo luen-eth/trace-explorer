@@ -31,3 +31,6 @@ perf-results.json
 
 # Toolchain installed in the workspace by the sandbox
 .rustup/
+
+# Generated knowledge graph (graphify tool)
+graphify-out/

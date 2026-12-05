@@ -216,52 +216,57 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
               <span className="muted">—</span>
             )}
           </Field>
-          <Field label="Difficulty">
-            <IntegerText value={block.difficulty} />
-          </Field>
-          <Field label="Total difficulty">
-            <IntegerText value={block.total_difficulty} />
-          </Field>
           <Field label="Size">
             <span className="mono">{formatBytes(block.size)}</span>
           </Field>
-          <Field label="Blob gas used">
-            <IntegerText value={block.blob_gas_used} />
-          </Field>
-          <Field label="Excess blob gas">
-            <IntegerText value={block.excess_blob_gas} />
-          </Field>
-          <Field label="State root" wide>
-            <HashLink hash={block.state_root} kind="plain" />
-          </Field>
-          <Field label="Transactions root" wide>
-            <HashLink hash={block.transactions_root} kind="plain" />
-          </Field>
-          <Field label="Receipts root" wide>
-            <HashLink hash={block.receipts_root} kind="plain" />
-          </Field>
-          <Field label="Withdrawals root" wide>
-            <HashLink hash={block.withdrawals_root} kind="plain" />
-          </Field>
-          <Field label="Logs bloom" wide>
-            <HashLink hash={block.logs_bloom} kind="plain" head={18} tail={10} />
-          </Field>
-          <Field label="Extra data" wide>
-            <span className="mono break">{block.extra_data ?? MISSING}</span>
-            {hexText(block.extra_data) ? (
-              <span className="muted"> “{hexText(block.extra_data)}”</span>
-            ) : null}
-          </Field>
-          <Field label="Mix hash">
-            <HashLink hash={block.mix_hash} kind="plain" />
-          </Field>
-          <Field label="Nonce">
-            <span className="mono">{block.nonce ?? MISSING}</span>
-          </Field>
-          <Field label="Sha3 uncles">
-            <HashLink hash={block.sha3_uncles} kind="plain" />
-          </Field>
         </FieldList>
+        <details className="panel-more" data-testid="block-more-details">
+          <summary>More details</summary>
+          <FieldList>
+            <Field label="Difficulty">
+              <IntegerText value={block.difficulty} />
+            </Field>
+            <Field label="Total difficulty">
+              <IntegerText value={block.total_difficulty} />
+            </Field>
+            <Field label="Blob gas used">
+              <IntegerText value={block.blob_gas_used} />
+            </Field>
+            <Field label="Excess blob gas">
+              <IntegerText value={block.excess_blob_gas} />
+            </Field>
+            <Field label="State root" wide>
+              <HashLink hash={block.state_root} kind="plain" />
+            </Field>
+            <Field label="Transactions root" wide>
+              <HashLink hash={block.transactions_root} kind="plain" />
+            </Field>
+            <Field label="Receipts root" wide>
+              <HashLink hash={block.receipts_root} kind="plain" />
+            </Field>
+            <Field label="Withdrawals root" wide>
+              <HashLink hash={block.withdrawals_root} kind="plain" />
+            </Field>
+            <Field label="Logs bloom" wide>
+              <HashLink hash={block.logs_bloom} kind="plain" head={18} tail={10} />
+            </Field>
+            <Field label="Extra data" wide>
+              <span className="mono break">{block.extra_data ?? MISSING}</span>
+              {hexText(block.extra_data) ? (
+                <span className="muted"> “{hexText(block.extra_data)}”</span>
+              ) : null}
+            </Field>
+            <Field label="Mix hash">
+              <HashLink hash={block.mix_hash} kind="plain" />
+            </Field>
+            <Field label="Nonce">
+              <span className="mono">{block.nonce ?? MISSING}</span>
+            </Field>
+            <Field label="Sha3 uncles">
+              <HashLink hash={block.sha3_uncles} kind="plain" />
+            </Field>
+          </FieldList>
+        </details>
       </section>
 
       <section className="panel" aria-label="Block transactions">

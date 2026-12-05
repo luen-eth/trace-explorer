@@ -23,6 +23,7 @@ import type {
   NftCollectionResponse,
   NftDetailResponse,
   SearchResponse,
+  StateDiffResponse,
   StatusResponse,
   TokenDetailResponse,
   TokenSummary,
@@ -197,6 +198,15 @@ export function getTransactions(
 export function getTransaction(hash: string): Promise<ApiResult<TransactionDetailResponse>> {
   return request<TransactionDetailResponse>(`/transactions/${encodeURIComponent(hash)}`);
 }
+
+export function getTransactionStateDiff(
+  hash: string,
+): Promise<ApiResult<StateDiffResponse>> {
+  return request<StateDiffResponse>(`/transactions/${encodeURIComponent(hash)}/state-diff`);
+}
+
+/** Request-scoped dedupe for the state-diff probe on the transaction page. */
+export const getTransactionStateDiffCached = cache(getTransactionStateDiff);
 
 /* --------------------------------------------------------------- addresses */
 
