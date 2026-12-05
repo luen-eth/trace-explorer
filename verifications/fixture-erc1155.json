@@ -1,0 +1,13 @@
+{
+  "name": "FixtureErc1155",
+  "manifest_key": "erc1155",
+  "abi": "FixtureErc1155.abi",
+  "runtime": "FixtureErc1155.bin-runtime",
+  "source": "FixtureErc1155.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Compiled by `make artifacts` with the pinned ethereum/solc:0.8.28 image; the record is checked against the on-chain runtime bytecode, the compiler itself is not re-run."
+}

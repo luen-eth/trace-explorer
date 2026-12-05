@@ -31,11 +31,11 @@ COPY crates ./crates
 COPY migrations ./migrations
 COPY fixtures/artifacts ./fixtures/artifacts
 
-RUN touch crates/*/src/main.rs crates/core/src/lib.rs \
+RUN touch crates/*/src/main.rs crates/fixtures/src/bin/verify.rs crates/core/src/lib.rs \
     && cargo build --release --locked --bins \
     && strip target/release/explorer-api target/release/explorer-indexer \
              target/release/explorer-migrate target/release/explorer-fixtures \
-             target/release/explorer-bench \
+             target/release/explorer-verify target/release/explorer-bench \
              target/release/explorer-itest
 
 FROM debian:trixie-slim AS runtime
@@ -50,6 +50,7 @@ COPY --from=builder /src/target/release/explorer-api /usr/local/bin/explorer-api
 COPY --from=builder /src/target/release/explorer-indexer /usr/local/bin/explorer-indexer
 COPY --from=builder /src/target/release/explorer-migrate /usr/local/bin/explorer-migrate
 COPY --from=builder /src/target/release/explorer-fixtures /usr/local/bin/explorer-fixtures
+COPY --from=builder /src/target/release/explorer-verify /usr/local/bin/explorer-verify
 COPY --from=builder /src/target/release/explorer-bench /usr/local/bin/explorer-bench
 COPY --from=builder /src/target/release/explorer-itest /usr/local/bin/explorer-itest
 

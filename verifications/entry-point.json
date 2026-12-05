@@ -1,0 +1,8 @@
+{
+  "name": "EntryPoint",
+  "manifest_key": "entry_point",
+  "abi": "EntryPoint.abi",
+  "runtime": "EntryPoint.bin-runtime",
+  "compiler": null,
+  "note": "Official @account-abstraction/contracts v0.7.0 artifact. The published artifact does not carry its compiler settings, so none are claimed; the match is bytecode against the official artifact only."
+}

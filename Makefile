@@ -10,7 +10,8 @@ CARGO_RUN = docker run --rm -v $(PWD):/src -w /src $(RUST_IMAGE) /usr/local/bin/
         config-check config-check-external config-check-test \
         artifacts artifacts-check \
         test unit-check clippy fmt \
-        up-test down-test fixtures scenario itest stress e2e bench clean-images
+        up-test down-test fixtures scenario itest stress e2e bench clean-images \
+        verify verify-pos
 
 help:
 	@echo "make up             start the whole stack (docker compose up --build -d)"
@@ -24,6 +25,7 @@ help:
 	@echo "make test           cargo test inside the Rust image"
 	@echo "make up-test        start the isolated test stack"
 	@echo "make fixtures       deploy fixtures and run every scenario on the test chain"
+	@echo "make verify         match committed verification records against on-chain bytecode"
 	@echo "make stress         generate extra load on the test chain"
 	@echo "make itest          run the integration checks against the test stack"
 	@echo "make e2e            Playwright against the test frontend"
@@ -107,6 +109,12 @@ down-test:
 
 fixtures:
 	$(TEST_COMPOSE) run --rm fixtures scenario --manifest /manifest/fixtures.json
+
+verify:
+	$(TEST_COMPOSE) run --rm verify --verifications /verifications --manifest /manifest/fixtures.json
+
+verify-pos:
+	docker compose -f docker-compose.pos.yml -p ethereum-pos-explorer run --rm verify --verifications /verifications --manifest /manifest/pos.json
 
 itest:
 	$(TEST_COMPOSE) run --rm -e ALLOW_CHAIN_MUTATION=1 \

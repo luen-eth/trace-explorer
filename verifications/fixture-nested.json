@@ -1,0 +1,13 @@
+{
+  "name": "FixtureNested",
+  "manifest_key": "nested",
+  "abi": "FixtureNested.abi",
+  "runtime": "FixtureNested.bin-runtime",
+  "source": "FixtureNested.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Compiled by `make artifacts` with the pinned ethereum/solc:0.8.28 image; the record is checked against the on-chain runtime bytecode, the compiler itself is not re-run."
+}

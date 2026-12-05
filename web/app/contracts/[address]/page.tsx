@@ -16,7 +16,7 @@ import { DataTable, NumberCell } from "@/components/table";
 import { getContract } from "@/lib/api";
 import { MISSING, formatInt } from "@/lib/format";
 import { tokenPath } from "@/lib/routes";
-import type { ContractDetailResponse } from "@/lib/types";
+import type { ContractDetailResponse, ImmutableRef } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
 
 export const dynamic = "force-dynamic";
@@ -260,8 +260,22 @@ async function ContractDetailView({ address }: { address: string }) {
           <h2 className="panel-title">Source &amp; ABI</h2>
           <VerificationBadge verification={contract.verification} />
         </header>
+        {(contract.compiler_version || contract.verified_at) && (
+          <FieldList>
+            {contract.compiler_version && (
+              <Field label="Compiler">
+                <span className="mono">{contract.compiler_version}</span>
+              </Field>
+            )}
+            {contract.verified_at && (
+              <Field label="Verified at">
+                <span className="mono">{contract.verified_at}</span>
+              </Field>
+            )}
+          </FieldList>
+        )}
         {contract.abi ? (
-          <TextBlock value={contract.abi} label="ABI" emptyLabel="No ABI was returned." />
+          <JsonView value={contract.abi} label="ABI" />
         ) : (
           <p className="panel-note">No ABI was returned for this contract.</p>
         )}
@@ -270,6 +284,30 @@ async function ContractDetailView({ address }: { address: string }) {
           label="Source code"
           emptyLabel="No verified source code was returned."
         />
+        {Array.isArray(contract.immutable_refs) && contract.immutable_refs.length > 0 && (
+          <>
+            <p className="panel-note">
+              This match is partial: the deployed bytecode differs from the artifact only inside
+              the windows below, which were recorded as embedded values.
+            </p>
+            <DataTable
+              caption="Immutable windows accepted in the bytecode match"
+              columns={[
+                { key: "offset", label: "Offset", align: "right" },
+                { key: "length", label: "Length", align: "right" },
+                { key: "observed", label: "Observed on chain" },
+              ]}
+            >
+              {(contract.immutable_refs as ImmutableRef[]).map((w, index) => (
+                <tr key={`immutable-${index}`}>
+                  <NumberCell>{w.start !== undefined ? String(w.start) : MISSING}</NumberCell>
+                  <NumberCell>{w.length !== undefined ? String(w.length) : MISSING}</NumberCell>
+                  <td className="mono">{w.observed ?? MISSING}</td>
+                </tr>
+              ))}
+            </DataTable>
+          </>
+        )}
       </section>
 
       <section className="panel" aria-label="Raw contract record">

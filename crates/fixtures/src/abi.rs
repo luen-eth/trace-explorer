@@ -114,27 +114,15 @@ pub fn load_runtime_hash(name: &str) -> Result<Option<B256>> {
     Ok(Some(keccak256(&bytes)))
 }
 
-/// Result of comparing deployed bytecode with an artifact.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BytecodeMatch {
-    /// Byte for byte identical.
-    Full,
-    /// Identical except for embedded addresses (immutable values). The windows
-    /// are recorded so the match is exact about what it ignored.
-    Immutable { windows: Vec<(usize, usize)> },
-    /// Different outside the recorded windows.
-    Mismatch { differing: usize },
-}
-
-impl BytecodeMatch {
-    pub fn is_match(&self) -> bool {
-        matches!(self, BytecodeMatch::Full | BytecodeMatch::Immutable { .. })
-    }
-}
+/// Result of comparing deployed bytecode with an artifact. The comparison and
+/// its honesty rules live in `explorer_core::verify` so every consumer uses
+/// the same tolerance for immutable windows.
+pub use explorer_core::verify::BytecodeMatch;
 
 /// Compare deployed bytecode with the artifact runtime. A difference is only
-/// tolerated when it is confined to a 20-byte window of at least 8 bytes, which
-/// is what an embedded address (a Solidity immutable) looks like.
+/// tolerated when it is confined to a small number of windows (embedded
+/// immutables or library links); see `explorer_core::verify` for the exact
+/// bounds and for recording what each window carried on chain.
 pub fn compare_runtime(name: &str, onchain: &[u8]) -> Result<BytecodeMatch> {
     let (_, runtime) = RUNTIME_HASHES
         .iter()
@@ -143,41 +131,7 @@ pub fn compare_runtime(name: &str, onchain: &[u8]) -> Result<BytecodeMatch> {
     let code = runtime.trim();
     let code = code.strip_prefix("0x").unwrap_or(code);
     let artifact = hex_decode(code)?;
-    if artifact == onchain {
-        return Ok(BytecodeMatch::Full);
-    }
-    if artifact.len() != onchain.len() {
-        return Ok(BytecodeMatch::Mismatch {
-            differing: artifact.len().abs_diff(onchain.len()),
-        });
-    }
-    let diffs: Vec<usize> = artifact
-        .iter()
-        .zip(onchain.iter())
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .map(|(i, _)| i)
-        .collect();
-    let mut windows = Vec::new();
-    let mut i = 0;
-    while i < diffs.len() {
-        let start = diffs[i];
-        let mut count = 0;
-        let mut j = i;
-        while j < diffs.len() && diffs[j] < start + 20 {
-            count += 1;
-            j += 1;
-        }
-        if count < 8 {
-            return Ok(BytecodeMatch::Mismatch { differing: diffs.len() });
-        }
-        windows.push((start, count));
-        i = j;
-    }
-    if windows.len() > 4 {
-        return Ok(BytecodeMatch::Mismatch { differing: diffs.len() });
-    }
-    Ok(BytecodeMatch::Immutable { windows })
+    Ok(explorer_core::verify::compare_runtime_code(&artifact, onchain))
 }
 
 pub fn load_artifact(name: &str) -> Result<Artifact> {

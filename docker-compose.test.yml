@@ -177,6 +177,24 @@ services:
       postgres:
         condition: service_healthy
 
+  verify:
+    <<: *rust
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/explorer-verify"]
+    command: ["--verifications", "/verifications", "--manifest", "/manifest/fixtures.json"]
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    volumes:
+      - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
+      - ./verifications:/verifications:ro
+      - ./fixtures:/fixtures:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata-test:
   ganache-data-test:

@@ -18,3 +18,11 @@ chrono.workspace = true
 alloy-primitives.workspace = true
 futures.workspace = true
 rand.workspace = true
+
+[[bin]]
+name = "explorer-fixtures"
+path = "src/main.rs"
+
+[[bin]]
+name = "explorer-verify"
+path = "src/bin/verify.rs"

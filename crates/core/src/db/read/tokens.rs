@@ -736,8 +736,8 @@ pub async fn contract_detail(
     let row = sqlx::query(
         "SELECT address, creator, creation_tx_hash, creation_block, bytecode, code_hash,
                 verification, match_type, abi, source_name, source_code, compiler_version,
-                compiler_settings, library_links, immutable_refs, proxy_kind, implementation,
-                beacon, clone_of, is_deployment, entry_point_version
+                compiler_settings, library_links, immutable_refs, verified_at, proxy_kind,
+                implementation, beacon, clone_of, is_deployment, entry_point_version
          FROM contracts WHERE instance_id=$1 AND address=$2",
     )
     .bind(instance_id)
@@ -790,6 +790,8 @@ pub async fn contract_detail(
             "compiler_settings": r.try_get::<Option<Value>, _>("compiler_settings").ok().flatten(),
             "library_links": r.try_get::<Option<Value>, _>("library_links").ok().flatten(),
             "immutable_refs": r.try_get::<Option<Value>, _>("immutable_refs").ok().flatten(),
+            "verified_at": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at")
+                .ok().flatten().map(|d| d.to_rfc3339()),
             "entry_point_version": r.try_get::<Option<String>, _>("entry_point_version").ok().flatten(),
         },
         "proxy": {

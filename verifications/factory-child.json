@@ -1,0 +1,12 @@
+{
+  "name": "FactoryChild",
+  "manifest_key": "factory_child",
+  "abi": "FactoryChild.abi",
+  "runtime": "FactoryChild.bin-runtime",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Bytecode matched against the committed artifact; the Solidity source for this fixture is not committed, so no source is claimed."
+}

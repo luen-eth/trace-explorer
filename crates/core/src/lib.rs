@@ -12,6 +12,7 @@ pub mod tokens;
 pub mod trace;
 pub mod types;
 pub mod util;
+pub mod verify;
 
 pub use config::Config;
 pub use rpc::RpcClient;

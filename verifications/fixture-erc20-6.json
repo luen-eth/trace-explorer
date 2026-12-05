@@ -1,0 +1,13 @@
+{
+  "name": "FixtureErc20-6",
+  "manifest_key": "erc20_6",
+  "abi": "FixtureErc20.abi",
+  "runtime": "FixtureErc20.bin-runtime",
+  "source": "FixtureErc20.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Same FixtureErc20 artifact deployed with 6-decimal constructor arguments; the record is checked against the on-chain runtime bytecode, the compiler itself is not re-run."
+}

@@ -211,8 +211,12 @@ and clamps an expansion request to 1000 ids.
 ```json
 {"contract": {"address": "0x…", "creator": "0x…", "creation_tx_hash": "0x…",
    "creation_block": 30, "code_len": 2000, "code_hash": "0x…",
-   "bytecode": "0x…", "verification": "unverified",
-   "match_type": null, "abi": null, "source_name": null, "source_code": null},
+   "bytecode": "0x…", "verification": "full",
+   "match_type": "full", "abi": [], "source_name": "FixtureErc20.sol",
+   "source_code": "// source: FixtureErc20.sol …",
+   "compiler_version": "0.8.28", "compiler_settings": {"evm_version": "paris"},
+   "library_links": null, "immutable_refs": null,
+   "verified_at": "2026-12-05T12:00:00+00:00"},
  "proxy": {"kind": "eip1967", "implementation": "0x…", "beacon": null,
            "admin": null, "uups_candidate": true,
            "history": [{"kind": "eip1967", "first_seen_block": 30,
@@ -222,7 +226,12 @@ and clamps an expansion request to 1000 ids.
 ```
 
 A `verification` value is only `full`, `partial` or `unverified`; an ABI alone
-never implies source verification.
+never implies source verification. `partial` means the deployed runtime matched
+the artifact except inside the recorded `immutable_refs` windows (embedded
+addresses); `verified_at` is when that comparison was recorded. Verification
+records are produced by `explorer-verify` (see `verifications/*.json`), which
+compares the on-chain runtime bytecode with the committed artifact and never
+re-runs the compiler.
 
 ## Logs
 

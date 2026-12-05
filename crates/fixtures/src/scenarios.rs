@@ -1,4 +1,4 @@
-use alloy_primitives::{keccak256, Address, B256, U256};
+use alloy_primitives::{Address, B256, U256};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
@@ -350,7 +350,6 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
             let deployed = node.code(entry_point).await?.unwrap_or_default();
             let bytecode_match = crate::abi::compare_runtime("EntryPoint", &deployed)?;
             let verified = bytecode_match.is_match();
-            let deployed_hash = keccak256(&deployed);
             // Only bytecode that matches the official artifact (exactly, or
             // except for recorded embedded-address windows) may be registered
             // as an EntryPoint version; UserOperationEvent is decoded only
@@ -377,7 +376,7 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
                     "note": match &bytecode_match {
                         crate::abi::BytecodeMatch::Full =>
                             "the deployed bytecode equals the official v0.7.0 artifact bytecode",
-                        crate::abi::BytecodeMatch::Immutable { windows } =>
+                        crate::abi::BytecodeMatch::Immutable { .. } =>
                             "the deployed bytecode matches the official v0.7.0 artifact except for recorded embedded-address windows",
                         crate::abi::BytecodeMatch::Mismatch { .. } =>
                             "the deployed bytecode does not match the official artifact; no version is claimed",

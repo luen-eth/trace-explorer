@@ -630,9 +630,20 @@ export interface ContractSummary {
   is_token?: Nullable<boolean>;
 }
 
+export interface ImmutableRef {
+  start?: number;
+  length?: number;
+  observed?: string;
+}
+
 export interface ContractDetail extends ContractSummary {
   bytecode?: Nullable<string>;
-  abi?: Nullable<string>;
+  abi?: Nullable<unknown>;
+  compiler_version?: Nullable<string>;
+  compiler_settings?: Nullable<unknown>;
+  library_links?: Nullable<unknown>;
+  immutable_refs?: Nullable<unknown>;
+  verified_at?: Nullable<string>;
 }
 
 export interface ProxyHistoryEntry {
