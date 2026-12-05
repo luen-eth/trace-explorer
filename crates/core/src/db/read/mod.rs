@@ -512,14 +512,36 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
         .iter()
         .map(|l| {
             let d = crate::decode::decode_log(l, &hints);
-            json!({
+            let mut entry = json!({
                 "log_index": l.log_index,
                 "address": util_addr(l.address.as_slice()),
                 "topics": l.topics.iter().map(|t| format!("0x{}", hex::encode(t.as_slice()))).collect::<Vec<_>>(),
                 "data": format!("0x{}", hex::encode(&l.data)),
                 "summary": d.summary,
                 "standard": d.standard.map(|s| s.as_str()),
-            })
+            });
+            // A UserOperationEvent belongs to the registered entry point that
+            // emitted it; the bundle tx is the link between the two.
+            if !d.user_ops.is_empty() {
+                entry["user_ops"] = Value::Array(
+                    d.user_ops
+                        .iter()
+                        .map(|u| {
+                            json!({
+                                "entry_point": util_addr(u.entry_point.as_slice()),
+                                "user_op_hash": format!("0x{}", hex::encode(u.user_op_hash.as_slice())),
+                                "sender": u.sender.map(|s| util_addr(s.as_slice())),
+                                "paymaster": u.paymaster.map(|p| util_addr(p.as_slice())),
+                                "nonce": u.nonce.to_string(),
+                                "success": u.success,
+                                "actual_gas_cost": u.actual_gas_cost.to_string(),
+                                "actual_gas_used": u.actual_gas_used.to_string(),
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            entry
         })
         .collect();
 

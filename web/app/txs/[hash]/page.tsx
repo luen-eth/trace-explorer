@@ -14,6 +14,7 @@ import { DetailSkeleton } from "@/components/skeleton";
 import { Field, FieldList } from "@/components/stat-card";
 import { TabNav } from "@/components/tab-nav";
 import { LogsTable } from "@/components/tx/logs-table";
+import { UserOperationList } from "@/components/tx/user-ops";
 import { StateDiffTable } from "@/components/tx/state-diff";
 import { TraceTree } from "@/components/tx/trace-tree";
 import { TransfersTable } from "@/components/tx/transfers-table";
@@ -363,6 +364,8 @@ async function TransactionDetailView({ hash, tab }: { hash: string; tab: string 
           )}
         </section>
       )}
+
+      {tab === "logs" && <UserOperationList logs={logs} />}
 
       {tab === "transfers" && (
         <section className="panel" aria-label="Token transfers">

@@ -1,0 +1,13 @@
+{
+  "name": "Fixture4337Lookalike",
+  "manifest_key": "erc4337_lookalike",
+  "abi": "Fixture4337Lookalike.abi",
+  "runtime": "Fixture4337Lookalike.bin-runtime",
+  "source": "Fixture4337.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Deliberately emits the UserOperationEvent topic from a contract that is not a registered entry point; the explorer must keep that log undecoded."
+}

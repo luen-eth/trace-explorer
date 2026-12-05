@@ -1,5 +1,6 @@
 mod abi;
 mod env;
+mod erc4337;
 mod scenarios;
 
 use std::path::Path;

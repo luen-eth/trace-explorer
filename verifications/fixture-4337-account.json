@@ -1,0 +1,13 @@
+{
+  "name": "FixtureAccount",
+  "manifest_key": "erc4337_account",
+  "abi": "FixtureAccount.abi",
+  "runtime": "FixtureAccount.bin-runtime",
+  "source": "Fixture4337.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "Minimal ERC-4337 account the fixture signs a real UserOperation with; compiled by `make artifacts` with the pinned ethereum/solc:0.8.28 image."
+}

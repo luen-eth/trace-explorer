@@ -102,7 +102,12 @@ canonical occurrence is returned; `occurrences` lists every block.
              "contract_address": "0x…", "logs_count": 3, "raw": { }},
  "occurrences": [{"block_number": 30, "block_hash": "0x…", "canonical": true}],
  "logs": [{"log_index": 0, "address": "0x…", "topics": ["0x…"], "data": "0x…",
-           "summary": "ERC-721 Transfer token #1 0x… -> 0x…"}],
+           "summary": "ERC-721 Transfer token #1 0x… -> 0x…",
+           "standard": "erc721",
+           "user_ops": [{"entry_point": "0x…", "user_op_hash": "0x…",
+                         "sender": "0x…", "paymaster": null, "nonce": "0",
+                         "success": true, "actual_gas_cost": "…",
+                         "actual_gas_used": "…"}]}],
  "trace": {"complete": true, "note": null, "supported": true,
            "frames": [{"path": "root", "parent_path": null, "depth": 1,
              "call_type": "CALL", "from": "0x…", "to": "0x…",
@@ -114,6 +119,12 @@ canonical occurrence is returned; `occurrences` lists every block.
                       "from": null, "to": "0x…", "amount": "1",
                       "token_id": "1", "batch_index": 0}]}
 ```
+
+A log's `user_ops` appears only when that log is a `UserOperationEvent`
+emitted by a registered entry point — an event with the same shape from any
+other contract stays undecoded. The bundle transaction is the link between
+the operation and its execution: the entry point emits the event inside the
+`handleOps` transaction, and `user_op_hash` identifies the signed operation.
 
 ## GET /api/v1/transactions/{hash}/state-diff
 

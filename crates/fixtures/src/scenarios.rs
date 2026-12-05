@@ -398,6 +398,22 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
                        "version": if verified { "0.7.0" } else { "unknown" },
                        "bytecode_hash_match": verified}),
             );
+
+            // A lookalike contract emitting the same event topic, and — only
+            // when the official artifact really matched — one signed
+            // UserOperation bundled through handleOps.
+            let lookalike = deploy_lookalike(node, a, &mut contracts).await?;
+            let user_op = if registered {
+                match submit_signed_user_op(node, a, b, entry_point, token18, &mut contracts).await {
+                    Ok(v) => v,
+                    Err(e) => json!({"status": "failed", "reason": format!("{e:#}")}),
+                }
+            } else {
+                json!({
+                    "status": "not_attempted",
+                    "reason": "the deployed bytecode did not match the official v0.7.0 artifact, so no version is registered and no UserOperation is claimed"
+                })
+            };
             out.insert(
                 "erc4337".into(),
                 json!({
@@ -418,7 +434,8 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
                         crate::abi::BytecodeMatch::Immutable { windows } => json!(windows),
                         _ => json!([]),
                     },
-                    "user_operation": "not submitted: a bundler is out of scope, so UserOperationEvent decoding is covered by the decoder fixture"
+                    "lookalike": lookalike,
+                    "user_operation": user_op
                 }),
             );
         }
@@ -462,6 +479,181 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
     result.insert("unsupported".into(), Value::Array(unsupported));
     result.insert("mode".into(), json!(mode));
     Ok(Value::Object(result))
+}
+
+/// Deploys a contract that emits the exact UserOperationEvent topic without
+/// being a registered entry point, and emits it once. The explorer must keep
+/// that log undecoded: an event shape alone never makes a UserOperation.
+async fn deploy_lookalike(
+    node: &Node,
+    from: Address,
+    contracts: &mut serde_json::Map<String, Value>,
+) -> Result<Value> {
+    let artifact = load_artifact("Fixture4337Lookalike")?;
+    let (deploy_tx, lookalike) =
+        deploy(node, from, &artifact, &[], U256::ZERO, DEPLOY_GAS).await?;
+    contracts.insert(
+        "erc4337_lookalike".into(),
+        json!({"address": abi::addr_json(lookalike), "tx": deploy_tx}),
+    );
+    let data = encode_call(
+        &artifact,
+        "emitLookalike",
+        &[Arg::Bytes32(B256::ZERO), Arg::Addr(from)],
+    )?;
+    let h = node.send(from, Some(lookalike), data, U256::ZERO, Some(CALL_GAS)).await?;
+    let receipt = node.receipt(&h).await?;
+    Ok(json!({
+        "contract": abi::addr_json(lookalike),
+        "tx": h,
+        "status": status_of(&receipt),
+        "note": "emits the UserOperationEvent topic from a contract that is not a registered entry point; the log must stay undecoded"
+    }))
+}
+
+/// Submits one real, signed UserOperation through the official EntryPoint:
+/// a minimal account is deployed and its deposit prefunded, the operation's
+/// hash is taken from the EntryPoint itself (getUserOpHash — never
+/// reimplemented), signed with the publicly documented Anvil dev key the node
+/// unlocks as account 0, and the bundle goes through handleOps. The account
+/// executes an ERC-20 transfer via executeCall, so the bundle visibly moves a
+/// real token. Any failure is an Err — never a silent skip.
+async fn submit_signed_user_op(
+    node: &Node,
+    user: Address,
+    bundler: Address,
+    entry_point: Address,
+    token: Address,
+    contracts: &mut serde_json::Map<String, Value>,
+) -> Result<Value> {
+    use crate::erc4337::{
+        get_user_op_hash_calldata, handle_ops_calldata, key_address, pack_uints,
+        sign_user_op_hash, PackedUserOp, ANVIL_DEV_KEY_0,
+    };
+
+    // 1. The account contract, owned by the signing key's address.
+    let account_artifact = load_artifact("FixtureAccount")?;
+    let (account_deploy_tx, account) = deploy(
+        node,
+        user,
+        &account_artifact,
+        &[Arg::Addr(entry_point)],
+        U256::ZERO,
+        DEPLOY_GAS,
+    )
+    .await?;
+
+    // 2. Prefund the account's EntryPoint deposit so missingAccountFunds is 0.
+    let deposit = U256::from(10_000_000_000_000_000u128); // 0.01 ETH
+    let mut deposit_data =
+        explorer_core::decode::signatures::selector_of("depositTo(address)").to_vec();
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(account.as_slice());
+    deposit_data.extend(word);
+    let deposit_tx =
+        node.send(user, Some(entry_point), deposit_data, deposit, Some(CALL_GAS)).await?;
+
+    // 3. Fund the account with tokens so its transfer really succeeds. The
+    //    fixture ERC-20's mint is open; the funded tx is recorded in the
+    //    manifest so the whole flow stays traceable.
+    let erc20 = load_artifact("FixtureErc20")?;
+    let (mint_tx, mint_status) = call(
+        node,
+        user,
+        &erc20,
+        token,
+        "mint",
+        &[Arg::Addr(account), Arg::U256(U256::from(10_000_000u64))],
+        U256::ZERO,
+        CALL_GAS,
+    )
+    .await?;
+    if mint_status != Some(1) {
+        bail!("funding mint to the account failed (status {mint_status:?})");
+    }
+
+    // 4. Build the user operation. callData is executed by the EntryPoint
+    //    against the account: an ERC-20 transfer of 1_000_000 base units.
+    let transfer_data =
+        encode_call(&erc20, "transfer", &[Arg::Addr(bundler), Arg::U256(U256::from(1_000_000u64))])?;
+    let execute_data = encode_call(
+        &account_artifact,
+        "executeCall",
+        &[Arg::Addr(token), Arg::U256(U256::ZERO), Arg::Bytes(transfer_data)],
+    )?;
+    let verification_gas = 200_000u64;
+    let call_gas = 300_000u64;
+    let pre_verification_gas = 50_000u64;
+    let max_fee_per_gas = U256::from(2_000_000_000u64); // 2 gwei
+    let op = PackedUserOp {
+        sender: account,
+        // First operation of a fresh account: nonce key 0, sequence 0.
+        nonce: U256::ZERO,
+        init_code: Vec::new(),
+        call_data: execute_data,
+        account_gas_limits: pack_uints(
+            U256::from(verification_gas),
+            U256::from(call_gas),
+        ),
+        pre_verification_gas: U256::from(pre_verification_gas),
+        gas_fees: pack_uints(U256::ZERO, max_fee_per_gas),
+        paymaster_and_data: Vec::new(),
+        signature: Vec::new(),
+    };
+
+    // 5. The hash comes from the EntryPoint itself.
+    let hash_result = node
+        .call(
+            "eth_call",
+            json!([{
+                "to": hex_addr(entry_point),
+                "data": format!("0x{}", explorer_core::util::hex::encode(
+                    &get_user_op_hash_calldata(&op)
+                )),
+            }, "latest"]),
+        )
+        .await
+        .context("getUserOpHash")?;
+    let user_op_hash = hash_result
+        .as_str()
+        .and_then(explorer_core::util::parse_b256)
+        .ok_or_else(|| anyhow::anyhow!("getUserOpHash returned no bytes32"))?;
+
+    // 6. Sign with the dev key, pinned to the account the fixture controls.
+    let signer = key_address(&ANVIL_DEV_KEY_0)?;
+    if signer != user {
+        bail!(
+            "ANVIL_DEV_KEY_0 controls {signer}, but the fixture user is {user}"
+        );
+    }
+    let signature = sign_user_op_hash(&ANVIL_DEV_KEY_0, &user_op_hash, user)?;
+    let signed_op = PackedUserOp { signature, ..op.clone() };
+
+    // 7. Bundle it: the bundler account submits handleOps and receives fees.
+    let bundle_data = handle_ops_calldata(&[signed_op], bundler);
+    let bundle_tx = node
+        .send(bundler, Some(entry_point), bundle_data, U256::ZERO, Some(5_000_000))
+        .await?;
+    let receipt = node.receipt(&bundle_tx).await?;
+    let status = status_of(&receipt);
+    contracts.insert(
+        "erc4337_account".into(),
+        json!({"address": abi::addr_json(account), "tx": account_deploy_tx}),
+    );
+    Ok(json!({
+        "status": if status == Some(1) { "executed" } else { "reverted" },
+        "account": abi::addr_json(account),
+        "account_deploy_tx": account_deploy_tx,
+        "deposit_tx": deposit_tx,
+        "funding_tx": mint_tx,
+        "bundle_tx": bundle_tx,
+        "user_op_hash": format!("0x{}", explorer_core::util::hex::encode(user_op_hash.as_slice())),
+        "sender": abi::addr_json(account),
+        "nonce": 0,
+        "call": "executeCall(token, 0, transfer(bundler, 1000000))",
+        "signer": abi::addr_json(signer),
+        "note": "signed with the publicly documented Anvil dev key #0; the hash was computed by the EntryPoint itself"
+    }))
 }
 
 pub async fn stress(node: &Node, accounts: &[Address]) -> Result<Value> {

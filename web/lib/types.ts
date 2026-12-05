@@ -314,12 +314,25 @@ export interface Occurrence {
   canonical?: Nullable<boolean>;
 }
 
+export interface UserOpEventInfo {
+  entry_point?: Nullable<string>;
+  user_op_hash?: Nullable<string>;
+  sender?: Nullable<string>;
+  paymaster?: Nullable<string>;
+  nonce?: Nullable<string>;
+  success?: Nullable<boolean>;
+  actual_gas_cost?: Nullable<string>;
+  actual_gas_used?: Nullable<string>;
+}
+
 export interface LogEntry {
   log_index?: Nullable<number>;
   address?: Nullable<string>;
   topics?: string[];
   data?: Nullable<string>;
   summary?: Nullable<string>;
+  standard?: Nullable<string>;
+  user_ops?: Nullable<UserOpEventInfo[]>;
   block_number?: Nullable<number>;
   block_hash?: Nullable<string>;
   tx_hash?: Nullable<string>;

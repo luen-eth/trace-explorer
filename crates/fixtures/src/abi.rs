@@ -86,6 +86,16 @@ pub const ARTIFACTS: &[(&str, &str, &str)] = &[
         include_str!("../../../fixtures/artifacts/FixtureImplementation.abi"),
         include_str!("../../../fixtures/artifacts/FixtureImplementation.bin"),
     ),
+    (
+        "FixtureAccount",
+        include_str!("../../../fixtures/artifacts/FixtureAccount.abi"),
+        include_str!("../../../fixtures/artifacts/FixtureAccount.bin"),
+    ),
+    (
+        "Fixture4337Lookalike",
+        include_str!("../../../fixtures/artifacts/Fixture4337Lookalike.abi"),
+        include_str!("../../../fixtures/artifacts/Fixture4337Lookalike.bin"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -108,6 +118,8 @@ pub const RUNTIME_HASHES: &[(&str, &str)] = &[
     ("EntryPoint", include_str!("../../../fixtures/artifacts/EntryPoint.bin-runtime")),
     ("FixtureProxy", include_str!("../../../fixtures/artifacts/FixtureProxy.bin-runtime")),
     ("FixtureImplementation", include_str!("../../../fixtures/artifacts/FixtureImplementation.bin-runtime")),
+    ("FixtureAccount", include_str!("../../../fixtures/artifacts/FixtureAccount.bin-runtime")),
+    ("Fixture4337Lookalike", include_str!("../../../fixtures/artifacts/Fixture4337Lookalike.bin-runtime")),
 ];
 
 /// keccak256 of the official artifact's deployed bytecode, used to verify that

@@ -1088,6 +1088,7 @@ dependencies = [
  "chrono",
  "explorer-core",
  "futures",
+ "k256",
  "rand 0.9.5",
  "reqwest",
  "serde",
