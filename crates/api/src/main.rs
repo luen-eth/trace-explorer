@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::header::{HeaderName, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -175,6 +176,9 @@ async fn main() -> Result<()> {
         .route("/api/v1/tokens/{address}/transfers", get(token_transfers))
         .route("/api/v1/tokens/{address}/holders", get(token_holders))
         .route("/api/v1/tokens/{address}/balance", get(token_balance))
+        .route("/api/v1/tokens/{address}/transfers.csv", get(token_transfers_csv))
+        .route("/api/v1/tokens/{address}/holders.csv", get(token_holders_csv))
+        .route("/api/v1/tokens/{address}/dex", get(token_dex))
         .route("/api/v1/nft/{address}", get(nft_collection))
         .route("/api/v1/nft/{address}/{token_id}", get(nft_token))
         .route("/api/v1/contracts", get(contracts))
@@ -795,6 +799,103 @@ async fn token_balance(
         .and_then(|h| parse_address(h))
         .ok_or_else(|| ApiError::bad_request("holder query parameter is required"))?;
     read::address::erc20_balance(&s.pool, Some(&s.rpc), s.instance_id, &a, &holder)
+        .await
+        .map(Json)
+        .map_err(internal)
+}
+
+/// CSV exports page far wider than the JSON views: the default is 10 000 rows
+/// and the ceiling 100 000, with the same cursor mechanics as the JSON
+/// endpoints. When the export is cut short the response says so in headers
+/// (`x-export-truncated`, `x-export-next-cursor`) — the file itself stays pure
+/// data.
+fn csv_limit_of(q: &HashMap<String, String>) -> i64 {
+    q.get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|v| v.clamp(1, 100_000))
+        .unwrap_or(10_000)
+}
+
+fn csv_response(
+    filename: &str,
+    body: String,
+    truncated: bool,
+    next_cursor: Option<&str>,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        headers.insert(CONTENT_DISPOSITION, value);
+    }
+    if truncated {
+        headers.insert(
+            HeaderName::from_static("x-export-truncated"),
+            HeaderValue::from_static("true"),
+        );
+        if let Some(cursor) = next_cursor {
+            if let Ok(value) = HeaderValue::from_str(cursor) {
+                headers.insert(HeaderName::from_static("x-export-next-cursor"), value);
+            }
+        }
+    }
+    (headers, body).into_response()
+}
+
+async fn token_transfers_csv(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    let value = read::tokens::token_transfers(
+        &s.pool,
+        s.instance_id,
+        &a,
+        csv_limit_of(&q),
+        cursor_of_q(&q),
+    )
+    .await
+    .map_err(internal)?;
+    let items = value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+    let body = explorer_core::csv::transfers_csv(&items);
+    let filename = format!(
+        "token-transfers-{}.csv",
+        explorer_core::util::hex::encode(a.as_slice())
+    );
+    Ok(csv_response(
+        &filename,
+        body,
+        value.get("has_more").and_then(|h| h.as_bool()).unwrap_or(false),
+        value.get("next_cursor").and_then(|c| c.as_str()),
+    ))
+}
+
+async fn token_holders_csv(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    // Balances are derived from indexed canonical transfers, exactly as the
+    // JSON holders endpoint reports them; the export carries the same rows.
+    let items = read::tokens::erc20_holders(&s.pool, s.instance_id, &a, csv_limit_of(&q))
+        .await
+        .map_err(internal)?;
+    let body = explorer_core::csv::holders_csv(&items);
+    let filename = format!("token-holders-{}.csv", explorer_core::util::hex::encode(a.as_slice()));
+    Ok(csv_response(&filename, body, false, None))
+}
+
+async fn token_dex(
+    State(s): State<AppState>,
+    Path(address): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let a = parse_address(&address)
+        .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
+    read::tokens::token_dex_activity(&s.pool, s.instance_id, &a, limit_of(&q))
         .await
         .map(Json)
         .map_err(internal)

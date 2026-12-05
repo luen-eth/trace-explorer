@@ -162,3 +162,31 @@ pre,
 .skip-link:focus {
   top: 0;
 }
+
+/* Panel-head action cluster: a badge plus the CSV export link. */
+.panel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+/* CSV export link: a plain bordered link, not a filled button — it sits in a
+   panel head next to a badge and must not read as the page's primary action. */
+.export-link {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  white-space: nowrap;
+}
+
+.export-link:hover,
+.export-link:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}

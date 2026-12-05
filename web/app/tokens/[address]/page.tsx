@@ -4,6 +4,7 @@ import { AddressLink } from "@/components/address-link";
 import { CopyButton } from "@/components/copy-button";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
+import { HashLink } from "@/components/hash-link";
 import { IndexedAsOf } from "@/components/indexed-as-of";
 import { MetadataPanel } from "@/components/metadata-panel";
 import { PageHeading } from "@/components/page-heading";
@@ -13,10 +14,10 @@ import { Amount } from "@/components/amount";
 import { DataTable, NumberCell } from "@/components/table";
 import { TablePagination } from "@/components/table-pagination";
 import { TransfersTable } from "@/components/tx/transfers-table";
-import { getToken, getTokenTransfers } from "@/lib/api";
+import { getToken, getTokenDex, getTokenTransfers, tokenExportPath } from "@/lib/api";
 import { MISSING, formatInt, rowsLabel } from "@/lib/format";
 import { paginationLinks, readCursorState, tokenPath, type SearchParams } from "@/lib/routes";
-import type { TokenDetailResponse } from "@/lib/types";
+import type { KnownRouter, TokenDetailResponse, TokenDexRow } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
 
 export const dynamic = "force-dynamic";
@@ -64,7 +65,7 @@ export default async function TokenPage({ params, searchParams }: PageProps) {
 }
 
 async function TokenDetailView({ address }: { address: string }) {
-  const result = await getToken(address);
+  const [result, dex] = await Promise.all([getToken(address), getTokenDex(address)]);
 
   if (!result.ok) {
     if (result.error.kind === "not_found") {
@@ -184,7 +185,17 @@ async function TokenDetailView({ address }: { address: string }) {
           <h2 className="panel-title">
             Holders <span className="count">{holders.length}</span>
           </h2>
-          <span className="badge badge-muted">source: balanceOf</span>
+          <span className="panel-actions">
+            <span
+              className="badge badge-muted"
+              title="Balances are summed from indexed canonical transfers, not read with balanceOf."
+            >
+              source: {holders[0]?.source ?? "derived from indexed transfers"}
+            </span>
+            <a className="export-link" href={tokenExportPath(address, "holders")} download>
+              Export CSV
+            </a>
+          </span>
         </header>
         {holders.length === 0 ? (
           <p className="panel-note">No holders were indexed for this token.</p>
@@ -217,10 +228,22 @@ async function TokenDetailView({ address }: { address: string }) {
           </DataTable>
         )}
         <p className="panel-note">
-          Holder balances come from <span className="mono">balanceOf</span> reads at the
-          indexed head; they are never computed from transfer history on this page.
+          Holder balances are derived by summing indexed canonical transfers;
+          they are not <span className="mono">balanceOf</span> reads. The API
+          offers a live <span className="mono">balanceOf</span> read per holder
+          through <span className="mono">?holder=</span>.
         </p>
       </section>
+
+      {dex.ok && (dex.data.items ?? []).length > 0 ? (
+        <TokenDexPanel
+          rows={dex.data.items ?? []}
+          knownRouters={dex.data.known_routers ?? []}
+          note={dex.data.note ?? null}
+          decimals={decimals}
+          symbol={symbol}
+        />
+      ) : null}
 
       {detection ? (
         <section className="panel" aria-label="Detection evidence">
@@ -289,6 +312,9 @@ async function TokenTransfersSection({
     <section className="panel" aria-label="Token transfers">
       <header className="panel-head">
         <h2 className="panel-title">Transfers</h2>
+        <a className="export-link" href={tokenExportPath(address, "transfers")} download>
+          Export CSV
+        </a>
       </header>
       {items.length === 0 ? (
         <p className="panel-note">No transfers were indexed for this token.</p>
@@ -296,6 +322,86 @@ async function TokenTransfersSection({
         <TransfersTable transfers={items} caption="Transfers of this token" showTx />
       )}
       <TablePagination prev={links.prev} next={links.next} caption={rowsLabel(items.length)} />
+    </section>
+  );
+}
+
+/**
+ * DEX activity, rendered only when the backend's known-router gating produced
+ * rows. With no known-router-targeted transfer in the indexed range the panel
+ * does not render at all: an empty "DEX" section would imply swaps were
+ * looked for and none found, and this explorer never infers a trade from
+ * amounts or log patterns.
+ */
+function TokenDexPanel({
+  rows,
+  knownRouters,
+  note,
+  decimals,
+  symbol,
+}: {
+  rows: TokenDexRow[];
+  knownRouters: KnownRouter[];
+  note: string | null;
+  decimals: number | null;
+  symbol: string | null;
+}) {
+  const routerNames = knownRouters
+    .map((router) => router.name ?? router.address)
+    .filter((name): name is string => Boolean(name));
+  return (
+    <section className="panel" aria-label="DEX activity">
+      <header className="panel-head">
+        <h2 className="panel-title">
+          DEX activity <span className="count">{rows.length}</span>
+        </h2>
+        <span className="badge badge-muted" title={note ?? undefined}>
+          known routers only
+        </span>
+      </header>
+      <DataTable
+        caption="DEX activity for this token"
+        columns={[
+          { key: "block", label: "Block", align: "right" },
+          { key: "tx", label: "Transaction" },
+          { key: "router", label: "Router" },
+          { key: "method", label: "Method" },
+          { key: "from", label: "From" },
+          { key: "to", label: "To" },
+          { key: "amount", label: "Amount", align: "right" },
+        ]}
+      >
+        {rows.map((row, index) => (
+          <tr key={`${row.tx_hash ?? "tx"}-${row.log_index ?? index}`}>
+            <NumberCell>{formatInt(row.block_number ?? null)}</NumberCell>
+            <td>
+              <HashLink hash={row.tx_hash} kind="tx" />
+            </td>
+            <td>
+              <AddressLink address={row.router?.address} />{" "}
+              <span className="muted">{row.router?.name ?? ""}</span>
+            </td>
+            <td className="mono" title={row.method_signature ?? undefined}>
+              {row.method ?? MISSING}
+            </td>
+            <td>
+              <AddressLink address={row.from} />
+            </td>
+            <td>
+              <AddressLink address={row.to} />
+            </td>
+            <td className="col-right">
+              <Amount value={row.amount} decimals={decimals} symbol={symbol} />
+            </td>
+          </tr>
+        ))}
+      </DataTable>
+      <p className="panel-note">
+        {note ??
+          "Listed only when the transaction that carried a transfer targeted a known router."}
+        {routerNames.length > 0 ? <> Known routers: {routerNames.join(", ")}.</> : null}{" "}
+        No trade is ever inferred from amounts or log patterns.
+      </p>
     </section>
   );
 }

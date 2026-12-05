@@ -576,6 +576,42 @@ export interface TokenDetailResponse {
   transfers_count?: Nullable<number>;
 }
 
+/** A known DEX router the explorer names; listed by the API so the UI can
+ *  show exactly what its DEX labels gate on. */
+export interface KnownRouter {
+  address?: Nullable<string>;
+  name?: Nullable<string>;
+  protocol?: Nullable<string>;
+}
+
+/**
+ * One indexed transfer of this token whose transaction targeted a known
+ * router. The API never infers a trade from amounts or patterns: no row
+ * exists unless the router gating matched.
+ */
+export interface TokenDexRow {
+  tx_hash?: Nullable<string>;
+  block_number?: Nullable<number>;
+  tx_index?: Nullable<number>;
+  router?: Nullable<{ address?: Nullable<string>; name?: Nullable<string> }>;
+  method?: Nullable<string>;
+  method_signature?: Nullable<string>;
+  kind?: Nullable<string>;
+  from?: Nullable<string>;
+  to?: Nullable<string>;
+  amount?: Nullable<string>;
+  token_id?: Nullable<string>;
+  log_index?: Nullable<number>;
+  batch_index?: Nullable<number>;
+}
+
+export interface TokenDexResponse {
+  items?: TokenDexRow[];
+  has_more?: boolean;
+  known_routers?: KnownRouter[];
+  note?: Nullable<string>;
+}
+
 /* -------------------------------------------------------------------- NFTs */
 
 export interface NftItem {

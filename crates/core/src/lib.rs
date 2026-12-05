@@ -4,6 +4,7 @@
 pub mod capabilities;
 pub mod chain;
 pub mod config;
+pub mod csv;
 pub mod db;
 pub mod decode;
 pub mod metadata;

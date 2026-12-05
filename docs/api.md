@@ -199,6 +199,24 @@ Values computed from transfers are never shown as a balance.
 ```
 * `GET /api/v1/tokens/{address}/transfers`
 * `GET /api/v1/tokens/{address}/holders`
+* `GET /api/v1/tokens/{address}/transfers.csv` → RFC 4180 CSV export of the
+  transfers (same order and filters, `limit` defaults to 10 000 and caps at
+  100 000, `cursor` works as on the JSON endpoint). Columns:
+  `block_number,tx_hash,log_index,batch_index,kind,from,to,amount,token_id,standard`.
+  Amounts are exact decimal integers in base units; a value the backend did not
+  report is an empty field. Two identical requests return identical bytes; when
+  the export is cut short the response carries `x-export-truncated: true` and
+  `x-export-next-cursor`.
+* `GET /api/v1/tokens/{address}/holders.csv` → `address,balance` CSV; balances
+  are derived from indexed canonical transfers, exactly as the JSON endpoint
+  reports them.
+* `GET /api/v1/tokens/{address}/dex` → DEX activity, gated on a registry of
+  known routers (the Uniswap V2 Router 02, V3 SwapRouter and SwapRouter02
+  mainnet addresses). A transfer is listed only when the transaction that
+  carried it targeted one of those addresses; no trade is inferred from
+  amounts or log patterns, so on a chain without a known router the response
+  is `{"items": [], …}`. The response also lists the `known_routers` it gates
+  on.
 
 `decimals` is `null` when it cannot be read — it is never defaulted to 18.
 

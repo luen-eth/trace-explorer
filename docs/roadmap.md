@@ -17,7 +17,7 @@ is real, and what "done" means. Statuses come from
 | 6 | Gas indicators and extra-data text | **done**: gas used %, % vs gas target, printable `extraData` |
 | 7 | Exclusive action categories | **done**: eth_transfer, token_transfer, token_approval, swap, contract_creation, contract_call, failed |
 | 8 | Address activity context | **done** for labels, first/last activity and funded-by in the API and page |
-| 9 | Token analytics and CSV export | open — CSV export and a DEX view are not implemented |
+| 9 | Token analytics and CSV export | done — CSV exports are byte-stable and the DEX view gates on known routers |
 | 10 | Storage for 100k+ blocks | open — measured and written down, not yet changed |
 | 11 | Orphan and reorg lifecycle | open — policy not implemented |
 | 12 | Full mainnet history | open — a multi-hour archive run |

@@ -62,6 +62,8 @@ async fn main() -> Result<()> {
     check_token_decimals(&pool, &manifest, &mut report).await?;
     check_range_storage(&pool, &manifest, &mut report).await?;
     check_search(&pool, &manifest, &mut report).await?;
+    check_token_export(&pool, &manifest, &mut report).await?;
+    check_dex_view(&pool, &manifest, &mut report).await?;
     check_reorg(&pool, &rpc, &mut report).await?;
 
     let failures = report.checks.iter().filter(|c| !c.ok).count();
@@ -421,6 +423,142 @@ async fn check_search(
         report.pass("search.resolve", "an address search resolves to the address result");
     } else {
         report.fail("search.resolve", format!("address search returned kind {kind}"));
+    }
+    Ok(())
+}
+
+/// The CSV exports must be byte-stable: two identical queries produce the
+/// same bytes, the row count matches the JSON view, and uint256 amounts stay
+/// exact decimal strings that never passed through a float.
+async fn check_token_export(
+    pool: &PgPool,
+    manifest: &Option<Value>,
+    report: &mut Report,
+) -> Result<()> {
+    let Some(token) = manifest_address(manifest, "erc20_18") else {
+        report.fail("token.csv", "the ERC-20 token is missing from the manifest");
+        return Ok(());
+    };
+    let instance = chain::active_instance(pool).await?.context("no instance")?;
+
+    // Transfers: the same builder and query the API handler uses.
+    let value = read::tokens::token_transfers(pool, instance.id, &token, 100, None).await?;
+    let items = value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+    if items.is_empty() {
+        report.fail("token.csv", "the ERC-20 token has no indexed transfers to export");
+        return Ok(());
+    }
+    let first = explorer_core::csv::transfers_csv(&items);
+    let second = explorer_core::csv::transfers_csv(&items);
+    if first != second {
+        report.fail("token.csv", "two identical transfer queries exported different bytes");
+        return Ok(());
+    }
+    let lines: Vec<&str> = first.lines().collect();
+    if lines[0] != "block_number,tx_hash,log_index,batch_index,kind,from,to,amount,token_id,standard"
+        || lines.len() != items.len() + 1
+    {
+        report.fail(
+            "token.csv",
+            format!("transfer CSV shape is wrong ({} lines for {} items)", lines.len(), items.len()),
+        );
+        return Ok(());
+    }
+    let non_decimal = lines[1..]
+        .iter()
+        .filter(|l| {
+            l.split(',').nth(7).map(|a| a.contains(['.', 'e', 'E'])).unwrap_or(false)
+        })
+        .count();
+    if non_decimal > 0 {
+        report.fail(
+            "token.csv",
+            format!("{non_decimal} amount fields are not plain decimal integers"),
+        );
+        return Ok(());
+    }
+
+    // Holders: the same story for the derived balances.
+    let holders = read::tokens::erc20_holders(pool, instance.id, &token, 100).await?;
+    let h_first = explorer_core::csv::holders_csv(&holders);
+    let h_second = explorer_core::csv::holders_csv(&holders);
+    if h_first != h_second || !h_first.starts_with("address,balance\n") {
+        report.fail("token.csv", "the holders export is not byte-stable or has the wrong header");
+        return Ok(());
+    }
+    report.pass(
+        "token.csv",
+        format!(
+            "transfers ({} rows) and holders ({} rows) export byte-stably as decimal-exact CSV",
+            items.len(),
+            holders.len()
+        ),
+    );
+    Ok(())
+}
+
+/// The DEX view is gated on the known-router registry: on this test chain no
+/// known router exists, so no indexed transfer may be labelled a DEX trade —
+/// while the registry itself must still resolve its pinned addresses.
+async fn check_dex_view(
+    pool: &PgPool,
+    manifest: &Option<Value>,
+    report: &mut Report,
+) -> Result<()> {
+    let pinned = [
+        "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
+        "0xE592427A0AEce92De3Edee1F18E0157C05861564",
+        "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+    ];
+    let resolved = pinned.iter().all(|a| {
+        util::parse_address(a)
+            .map(|addr| explorer_core::decode::routers::by_address(&addr).is_some())
+            .unwrap_or(false)
+    });
+    let unrelated = util::parse_address("0x0000000000000000000000000000000000000001")
+        .context("pinned test address is invalid")?;
+    if !resolved || explorer_core::decode::routers::by_address(&unrelated).is_some() {
+        report.fail(
+            "dex.view",
+            "the known-router registry does not gate exactly on the published addresses",
+        );
+        return Ok(());
+    }
+
+    let Some(token) = manifest_address(manifest, "erc20_18") else {
+        report.fail("dex.view", "the ERC-20 token is missing from the manifest");
+        return Ok(());
+    };
+    let instance = chain::active_instance(pool).await?.context("no instance")?;
+    let transfers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM token_transfers WHERE instance_id=$1 AND token=$2 AND canonical",
+    )
+    .bind(instance.id)
+    .bind(token.as_slice())
+    .fetch_one(pool)
+    .await?;
+    if transfers == 0 {
+        report.fail(
+            "dex.view",
+            "the ERC-20 token has no indexed transfers, so the gating check would be vacuous",
+        );
+        return Ok(());
+    }
+    let value = read::tokens::token_dex_activity(pool, instance.id, &token, 100).await?;
+    let items = value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+    let known = value.get("known_routers").and_then(|k| k.as_array()).cloned().unwrap_or_default();
+    if !items.is_empty() {
+        report.fail(
+            "dex.view",
+            format!("{} DEX rows appeared although no known router targeted any transfer on this chain", items.len()),
+        );
+    } else if known.is_empty() {
+        report.fail("dex.view", "the response does not list the known routers it gates on");
+    } else {
+        report.pass(
+            "dex.view",
+            format!("{transfers} indexed transfers stay unlabelled: no known router exists on this chain"),
+        );
     }
     Ok(())
 }

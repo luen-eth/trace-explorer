@@ -26,6 +26,7 @@ import type {
   StateDiffResponse,
   StatusResponse,
   TokenDetailResponse,
+  TokenDexResponse,
   TokenSummary,
   TransactionDetailResponse,
   TransactionSummary,
@@ -279,6 +280,20 @@ export function getTokenHolders(
     limit: params.limit,
     cursor: params.cursor ?? undefined,
   });
+}
+
+/**
+ * DEX activity for a token, gated on the backend's known-router registry.
+ * Rows only exist when a transfer's transaction targeted a known router;
+ * an empty list means exactly that, never "no swaps happened".
+ */
+export function getTokenDex(address: string): Promise<ApiResult<TokenDexResponse>> {
+  return request<TokenDexResponse>(`/tokens/${encodeURIComponent(address)}/dex`);
+}
+
+/** Same-origin BFF paths for the CSV exports; the browser downloads these. */
+export function tokenExportPath(address: string, kind: "transfers" | "holders"): string {
+  return `/api/v1/tokens/${encodeURIComponent(address)}/${kind}.csv`;
 }
 
 /* -------------------------------------------------------------------- NFTs */

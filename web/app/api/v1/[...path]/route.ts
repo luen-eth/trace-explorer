@@ -56,6 +56,12 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   headers.set("cache-control", "no-store, no-cache, must-revalidate");
   // Disable proxy buffering so SSE events arrive immediately.
   headers.set("x-accel-buffering", "no");
+  // CSV exports arrive as attachments; the download headers must survive the
+  // proxy or the browser would render the file instead of offering it.
+  for (const name of ["content-disposition", "x-export-truncated", "x-export-next-cursor"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
 
   return new Response(upstream.body, {
     status: upstream.status,

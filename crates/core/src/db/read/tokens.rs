@@ -463,7 +463,8 @@ pub async fn erc20_holders(
            UNION ALL
            SELECT from_addr AS owner, -amount AS delta FROM token_transfers
              WHERE instance_id=$1 AND token=$2 AND canonical AND from_addr IS NOT NULL
-         ) x GROUP BY owner HAVING SUM(delta) > 0 ORDER BY SUM(delta) DESC LIMIT $3",
+         ) x GROUP BY owner HAVING SUM(delta) > 0
+          ORDER BY SUM(delta) DESC, owner LIMIT $3",
     )
     .bind(instance_id)
     .bind(token.as_slice())
@@ -549,6 +550,82 @@ pub async fn token_transfers(
         None
     };
     Ok(json!({"items": items, "next_cursor": next, "has_more": has_more}))
+}
+
+/// DEX activity for one token, gated on the known-router registry: a transfer
+/// is only listed when the transaction that carried it targeted an address in
+/// `decode::routers`. No trade is inferred from amounts, pairs or patterns —
+/// on a chain without a known router this simply returns nothing.
+pub async fn token_dex_activity(
+    pool: &PgPool,
+    instance_id: i64,
+    token: &Address,
+    limit: i64,
+) -> Result<Value> {
+    let routers = crate::decode::routers::address_bytes();
+    let rows = sqlx::query(
+        "SELECT tx.hash, tx.block_number, tx.tx_index, tx.to_addr AS router, tx.selector,
+                tt.kind, tt.from_addr, tt.to_addr, tt.amount, tt.token_id,
+                tt.log_index, tt.batch_index
+         FROM token_transfers tt
+         JOIN transactions tx
+           ON tx.instance_id = tt.instance_id AND tx.hash = tt.tx_hash
+         WHERE tt.instance_id=$1 AND tt.token=$2 AND tt.canonical AND tx.canonical
+           AND tx.to_addr = ANY($3::bytea[])
+         ORDER BY tx.block_number DESC, tx.tx_index DESC, tt.log_index DESC, tt.batch_index DESC
+         LIMIT $4",
+    )
+    .bind(instance_id)
+    .bind(token.as_slice())
+    .bind(&routers)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let items: Vec<Value> = rows
+        .iter()
+        .take(limit as usize)
+        .map(|t| {
+            let router_bytes = t.get::<Vec<u8>, _>("router");
+            let router = crate::decode::routers::by_address(
+                &alloy_primitives::Address::from_slice(&router_bytes),
+            );
+            let method = t
+                .try_get::<Option<Vec<u8>>, _>("selector")
+                .ok()
+                .flatten()
+                .filter(|s| s.len() == 4)
+                .and_then(|s| crate::decode::signatures::describe_selector([s[0], s[1], s[2], s[3]]));
+            json!({
+                "tx_hash": hashv(&t.get::<Vec<u8>, _>("hash")),
+                "block_number": t.get::<i64, _>("block_number"),
+                "tx_index": t.get::<i32, _>("tx_index"),
+                "router": {
+                    "address": addr(&router_bytes),
+                    "name": router.map(|r| Value::String(r.name.to_string())).unwrap_or(Value::Null),
+                },
+                "method": method.map(|m| Value::String(m.name.to_string())).unwrap_or(Value::Null),
+                "method_signature": method.map(|m| Value::String(m.signature.to_string())).unwrap_or(Value::Null),
+                "kind": t.get::<String, _>("kind"),
+                "from": addr_opt(t.try_get::<Option<Vec<u8>>, _>("from_addr").ok().flatten().as_deref()),
+                "to": addr_opt(t.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
+                "amount": dec(opt_dec(t, "amount").as_ref()),
+                "token_id": dec(opt_dec(t, "token_id").as_ref()),
+                "log_index": t.get::<i32, _>("log_index"),
+                "batch_index": t.get::<i32, _>("batch_index"),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "items": items,
+        "has_more": has_more,
+        "known_routers": crate::decode::routers::all().iter().map(|r| json!({
+            "address": addr(r.address.as_slice()),
+            "name": r.name,
+            "protocol": r.protocol,
+        })).collect::<Vec<_>>(),
+        "note": "listed only when the transaction that carried a transfer targeted a known router; no trade is inferred from amounts or patterns",
+    }))
 }
 
 pub async fn nft_collection(
