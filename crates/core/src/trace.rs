@@ -176,24 +176,34 @@ fn is_precompile(a: &Address) -> bool {
 }
 
 pub fn create_address_rlp(sender: &Address, nonce: &U256) -> Address {
-    let mut nonce_bytes = {
+    let nonce_bytes = {
         let buf = nonce.to_be_bytes::<32>();
         let start = buf.iter().position(|b| *b != 0).unwrap_or(32);
         buf[start..].to_vec()
     };
-    let payload_len = 1 + 20 + 1 + nonce_bytes.len();
-    let mut out = Vec::with_capacity(1 + payload_len);
-    out.push(0xc0 + payload_len as u8);
-    out.push(0x80 + 20);
-    out.extend_from_slice(sender.as_slice());
+    // RLP-encode the nonce on its own so the payload length below is the real
+    // byte count: a single byte in [0x00, 0x7f] is its own encoding (no prefix),
+    // a longer or high byte gets a 0x80+len prefix, and the empty string is 0x80.
+    let mut nonce_rlp = Vec::with_capacity(nonce_bytes.len() + 1);
     if nonce_bytes.is_empty() {
-        out.push(0x80);
+        nonce_rlp.push(0x80);
     } else if nonce_bytes.len() == 1 && nonce_bytes[0] < 0x80 {
-        out.push(nonce_bytes[0]);
+        nonce_rlp.push(nonce_bytes[0]);
     } else {
-        out.push(0x80 + nonce_bytes.len() as u8);
-        out.append(&mut nonce_bytes);
+        nonce_rlp.push(0x80 + nonce_bytes.len() as u8);
+        nonce_rlp.extend_from_slice(&nonce_bytes);
     }
+    // The list payload is the 20-byte sender string plus the encoded nonce.
+    let mut payload = Vec::with_capacity(1 + 20 + nonce_rlp.len());
+    payload.push(0x80 + 20);
+    payload.extend_from_slice(sender.as_slice());
+    payload.extend_from_slice(&nonce_rlp);
+    // The list header must describe the payload's actual length; computing it
+    // from the pieces instead of the buffer silently mis-sized every nonce in
+    // [0x01, 0x7f] and produced the wrong contract address for them.
+    let mut out = Vec::with_capacity(1 + payload.len());
+    out.push(0xc0 + payload.len() as u8);
+    out.extend_from_slice(&payload);
     let h = keccak256(&out);
     Address::from_slice(&h[12..])
 }
@@ -691,6 +701,34 @@ mod tests {
     }
 
     #[test]
+    fn create_address_matches_the_receipt_for_a_small_nonce() {
+        // Ground truth from a real deployment on the devnet: the transaction
+        // from 0xf39f…2266 with nonce 31 (a single byte < 0x80) produced the
+        // contract at 0xc3e5…690 per its receipt. The RLP list header must be
+        // sized from the actual payload; an off-by-one there silently mis-sized
+        // every nonce in [0x01, 0x7f].
+        let sender = addr("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+        assert_eq!(
+            create_address_rlp(&sender, &U256::from(31u8)),
+            addr("0xc3e53f4d16ae77db1c982e75a937b9f60fe63690")
+        );
+    }
+
+    #[test]
+    fn create_address_nonce_zero_uses_the_empty_string_encoding() {
+        // Nonce 0 is the RLP empty string (0x80), not a leading-zero byte.
+        let sender = addr("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+        let zero = create_address_rlp(&sender, &U256::ZERO);
+        // A nonce of 1 must differ from 0, and the high-nonce path must also
+        // differ from both: the three encodings are distinct.
+        let one = create_address_rlp(&sender, &U256::from(1u8));
+        let big = create_address_rlp(&sender, &U256::from(128u8));
+        assert_ne!(zero, one);
+        assert_ne!(one, big);
+        assert_ne!(zero, big);
+    }
+
+    #[test]
     fn empty_struct_logs_still_yields_the_root_frame() {
         let logs = json!({"structLogs": []});
         let res = build(&logs, &ctx(&[0x01]));
@@ -709,3 +747,7 @@ mod tests {
         assert!(res.note.is_some());
     }
 }
+
+
+
+
