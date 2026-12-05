@@ -1,4 +1,4 @@
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256};
 use anyhow::Result;
 use bigdecimal::BigDecimal;
 use serde_json::{json, Value};
@@ -492,8 +492,13 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
         })
         .collect();
 
+    // logs.raw is gone (roadmap #10): the LogData this view needs is rebuilt
+    // from the typed columns, which hold every field the payload had — four
+    // topic slots are the Solidity cap (topic0 plus three indexed
+    // parameters), and topic_count says if a log ever exceeded them.
     let log_rows = sqlx::query(
-        "SELECT log_index, address, topic0, topic1, topic2, topic3, topic_count, data, raw
+        "SELECT log_index, tx_index, address, topic0, topic1, topic2, topic3, topic_count, data,
+                tx_hash, block_hash, block_number, removed
          FROM logs WHERE instance_id = $1 AND tx_hash = $2 AND block_hash = $3
          ORDER BY log_index",
     )
@@ -503,9 +508,29 @@ pub async fn tx_detail(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<O
     .fetch_all(pool)
     .await?;
 
+    let topic_of = |l: &sqlx::postgres::PgRow, name: &str| -> Option<B256> {
+        l.try_get::<Option<Vec<u8>>, _>(name)
+            .ok()
+            .flatten()
+            .and_then(|t| B256::try_from(t.as_slice()).ok())
+    };
     let log_values: Vec<crate::types::LogData> = log_rows
         .iter()
-        .filter_map(|l| crate::types::LogData::parse(&l.get::<Value, _>("raw")).ok())
+        .map(|l| crate::types::LogData {
+            address: Address::from_slice(&l.get::<Vec<u8>, _>("address")),
+            topics: ["topic0", "topic1", "topic2", "topic3"]
+                .iter()
+                .filter_map(|name| topic_of(l, name))
+                .collect(),
+            data: l.get::<Vec<u8>, _>("data"),
+            log_index: l.get::<i32, _>("log_index") as u32,
+            tx_index: l.get::<i32, _>("tx_index") as u32,
+            tx_hash: B256::from_slice(&l.get::<Vec<u8>, _>("tx_hash")),
+            block_hash: B256::from_slice(&l.get::<Vec<u8>, _>("block_hash")),
+            block_number: l.get::<i64, _>("block_number") as u64,
+            removed: l.get::<bool, _>("removed"),
+            raw: Value::Null,
+        })
         .collect();
     let hints = address::token_hints(pool, instance_id, &log_values).await?;
     let decoded_logs: Vec<Value> = log_values

@@ -41,9 +41,28 @@ pub async fn connect_with_retry(database_url: &str, attempts: u32) -> Result<PgP
 
 /// Run the embedded migrations. `migrate` is a dedicated service, but the
 /// backend also verifies the schema before serving.
+///
+/// lz4 TOAST compression is a database-level setting and cannot be changed
+/// inside a migration transaction, so it is persisted here for every future
+/// session; the migration run itself happens on one dedicated connection
+/// carrying the same setting, so the one-time rebuild in 0003 also writes
+/// lz4-compressed rows.
 pub async fn migrate(pool: &PgPool) -> Result<()> {
+    let db_name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await
+        .context("reading the database name")?;
+    let quoted = db_name.replace('"', "\"\"");
+    sqlx::query(&format!("ALTER DATABASE \"{quoted}\" SET default_toast_compression = lz4"))
+        .execute(pool)
+        .await
+        .context("setting default_toast_compression = lz4")?;
+    let mut conn = pool.acquire().await.context("acquiring a migration connection")?;
+    sqlx::query("SET default_toast_compression = lz4")
+        .execute(&mut *conn)
+        .await?;
     sqlx::migrate!("../../migrations")
-        .run(pool)
+        .run(&mut *conn)
         .await
         .context("running migrations")?;
     Ok(())

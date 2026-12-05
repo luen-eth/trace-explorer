@@ -35,9 +35,32 @@ struct LogContext {
     tx_hash: B256,
 }
 
-/// Ingest one block atomically. All raw payloads are stored verbatim and all
-/// derived rows are keyed by the event that produced them, which makes a repeat
-/// of the same block a no-op and a re-index of the same hash idempotent.
+/// The stored block payload keeps the node's JSON but replaces the
+/// transaction bodies with their hashes: the transactions table is the full
+/// copy, and holding both made `raw` the bulk of a block's storage (roadmap
+/// #10). Withdrawals and every other field stay verbatim; a transaction
+/// entry without a hash — which the node never sends — degrades to null
+/// rather than inventing one.
+fn slim_block_raw(raw: &Value) -> Value {
+    let Some(txs) = raw.get("transactions").and_then(|t| t.as_array()) else {
+        return raw.clone();
+    };
+    let mut slim = raw.clone();
+    if let Some(obj) = slim.as_object_mut() {
+        let hashes: Vec<Value> = txs
+            .iter()
+            .map(|tx| tx.get("hash").cloned().unwrap_or(Value::Null))
+            .collect();
+        obj.insert("transactions".to_string(), Value::Array(hashes));
+    }
+    slim
+}
+
+/// Ingest one block atomically. The raw payloads are stored as the node sent
+/// them — except that `blocks.raw` keeps transaction hashes instead of bodies
+/// (see `slim_block_raw`) — and all derived rows are keyed by the event that
+/// produced them, which makes a repeat of the same block a no-op and a
+/// re-index of the same hash idempotent.
 pub async fn ingest_block(
     pool: &PgPool,
     instance_id: i64,
@@ -107,7 +130,7 @@ pub async fn ingest_block(
           excess_blob_gas, withdrawals_root, tx_count, canonical, raw)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
                  $22,$23,$24,true,$25)
-         ON CONFLICT (instance_id, hash) DO UPDATE SET
+         ON CONFLICT (instance_id, number, hash) DO UPDATE SET
            parent_hash = EXCLUDED.parent_hash, timestamp = EXCLUDED.timestamp,
            miner = EXCLUDED.miner, gas_limit = EXCLUDED.gas_limit,
            gas_used = EXCLUDED.gas_used, base_fee = EXCLUDED.base_fee,
@@ -138,7 +161,7 @@ pub async fn ingest_block(
     .bind(b.excess_blob_gas.map(u256_to_dec))
     .bind(b.withdrawals_root.map(|h| h.as_slice().to_vec()))
     .bind(b.tx_hashes.len() as i32)
-    .bind(&b.raw)
+    .bind(slim_block_raw(&b.raw))
     .execute(&mut *tx)
     .await?;
 
@@ -205,8 +228,8 @@ pub async fn ingest_block(
               blob_versioned_hashes, blob_gas_used, blob_gas_price, canonical, reverted_reason, raw)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
                      $21,$22,$23,$24,$25,$26,$27,$28,true,$29,$30)
-             ON CONFLICT (instance_id, hash, block_hash) DO UPDATE SET
-               block_number = EXCLUDED.block_number, tx_index = EXCLUDED.tx_index,
+             ON CONFLICT (instance_id, hash, block_hash, block_number) DO UPDATE SET
+               tx_index = EXCLUDED.tx_index,
                gas_used = EXCLUDED.gas_used, effective_gas_price = EXCLUDED.effective_gas_price,
                fee = EXCLUDED.fee, status = EXCLUDED.status, canonical = true,
                created_contract = EXCLUDED.created_contract, raw = EXCLUDED.raw",
@@ -442,13 +465,15 @@ async fn insert_log(
     ctx: &LogContext,
 ) -> Result<()> {
     let t = |i: usize| log.topics.get(i).map(|x| x.as_slice().to_vec());
+    // logs.raw is gone: every field it duplicated already lives in the typed
+    // columns below (roadmap #10), so the insert carries no payload copy.
     sqlx::query(
         "INSERT INTO logs
          (instance_id, block_number, block_hash, tx_hash, tx_index, log_index, address,
-          topic0, topic1, topic2, topic3, topic_count, data, removed, canonical, raw)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$15)
-         ON CONFLICT (instance_id, block_hash, tx_hash, log_index) DO UPDATE SET
-           data = EXCLUDED.data, address = EXCLUDED.address, canonical = true, raw = EXCLUDED.raw",
+          topic0, topic1, topic2, topic3, topic_count, data, removed, canonical)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true)
+         ON CONFLICT (instance_id, block_number, block_hash, tx_hash, log_index) DO UPDATE SET
+           data = EXCLUDED.data, address = EXCLUDED.address, canonical = true",
     )
     .bind(instance_id)
     .bind(ctx.block_number as i64)
@@ -464,7 +489,6 @@ async fn insert_log(
     .bind(log.topics.len() as i16)
     .bind(&log.data)
     .bind(log.removed)
-    .bind(&log.raw)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -900,4 +924,41 @@ pub async fn block_is_canonical(
 
 pub async fn u256_from_dec_column(v: &bigdecimal::BigDecimal) -> U256 {
     dec_to_u256(v).unwrap_or(U256::ZERO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_raw_keeps_everything_but_the_transaction_bodies() {
+        let raw = json!({
+            "number": "0x10",
+            "hash": "0xabc",
+            "withdrawals": [{"index": "0x1", "amount": "0x0"}],
+            "transactions": [
+                {"hash": "0xtx1", "input": "0xdeadbeef", "from": "0xA"},
+                {"hash": "0xtx2", "input": "0x", "from": "0xB"}
+            ]
+        });
+        let slim = slim_block_raw(&raw);
+        // The bodies are gone; only the hashes remain, in order.
+        assert_eq!(
+            slim["transactions"],
+            json!(["0xtx1", "0xtx2"]),
+            "transactions must degrade to their hashes, in order"
+        );
+        // Everything else is verbatim.
+        assert_eq!(slim["withdrawals"], raw["withdrawals"]);
+        assert_eq!(slim["number"], raw["number"]);
+        assert_eq!(slim["hash"], raw["hash"]);
+        // The input copy in memory is untouched: only storage is slimmed.
+        assert_eq!(raw["transactions"][0]["input"], json!("0xdeadbeef"));
+    }
+
+    #[test]
+    fn a_block_without_transactions_is_stored_verbatim() {
+        let raw = json!({"number": "0x0", "hash": "0xgenesis"});
+        assert_eq!(slim_block_raw(&raw), raw);
+    }
 }

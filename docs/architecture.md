@@ -86,6 +86,27 @@ the UI read these numbers instead of claiming completeness.
   is verified before and after the read. Log-derived balances are always labelled
   as derived and never presented as a verified balance.
 
+## Storage layout
+
+The three hot tables — `blocks`, `transactions`, `logs` — are range-partitioned
+by block number (migration 0003): 2M-block-wide buckets up to 32M plus one
+DEFAULT partition per table. Number joins every primary/unique key, as
+partitioning requires; hash lookups ride per-partition indexes. Beyond 32M the
+DEFAULT partition catches the rows — to extend the range, create the next
+bucket (`CREATE TABLE …_pNNNNNNNNN PARTITION OF … FOR VALUES FROM (…) TO (…)`)
+and move the DEFAULT rows into it; nothing is ever dropped implicitly.
+
+Deduplication, measured against a busy modern block (roadmap #10):
+
+* `blocks.raw` keeps the node's payload but stores transaction **hashes**
+  instead of bodies — the `transactions` table is the full copy. Withdrawals
+  and every other field stay verbatim.
+* `logs.raw` is gone. Every field it held is a typed column; `topic_count` is
+  kept so a log with more than four topics (beyond the Solidity cap) is still
+  recognisable rather than silently truncated.
+* `default_toast_compression = lz4` is set at database level by the migrate
+  step, so new TOAST payloads compress with lz4.
+
 ## Why not `alloy-provider`
 
 The Alloy primitive types (`alloy-primitives`) are used for every address, hash

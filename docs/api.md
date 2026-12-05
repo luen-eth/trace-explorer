@@ -76,6 +76,11 @@ Conventions:
                "next": {"number": 31, "hash": "0x…"}}}
 ```
 
+`block.raw` is the node's block payload with one deliberate change: its
+`transactions` entries are the transactions' hashes, not their bodies — the
+full bodies live in the `transactions` rows above (and in `transactions.raw`).
+Withdrawals and every other field stay verbatim.
+
 ## GET /api/v1/transactions?limit=&cursor=
 
 Cursor format: `<block_number>:<tx_index>` (opaque to the client).

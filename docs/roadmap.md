@@ -18,7 +18,7 @@ is real, and what "done" means. Statuses come from
 | 7 | Exclusive action categories | **done**: eth_transfer, token_transfer, token_approval, swap, contract_creation, contract_call, failed |
 | 8 | Address activity context | **done** for labels, first/last activity and funded-by in the API and page |
 | 9 | Token analytics and CSV export | done — CSV exports are byte-stable and the DEX view gates on known routers |
-| 10 | Storage for 100k+ blocks | open — measured and written down, not yet changed |
+| 10 | Storage for 100k+ blocks | done — partitioned, deduplicated raw, lz4, re-measured |
 | 11 | Orphan and reorg lifecycle | open — policy not implemented |
 | 12 | Full mainnet history | open — a multi-hour archive run |
 | 13 | Beacon-chain devnet | open — needs a Kurtosis ethereum-package devnet |
@@ -127,6 +127,23 @@ Done when: the block raw stores transaction hashes instead of full transactions,
 `logs.raw` no longer duplicates typed columns, `blocks`/`logs`/`transactions` are
 range-partitioned by block number, `default_toast_compression = lz4` is set, and
 the per-block size is measured again with the same dataset.
+
+Done, with the measurements that came back (migration 0003; test stack, Ganache):
+
+* Before (353 blocks, old layout): 1 572 864 B across `blocks`+`transactions`+`logs`
+  ≈ **4 456 B/block** including indexes.
+* After (1 045 blocks, new layout): 5 382 144 B ≈ **5 150 B/block** including
+  indexes — *worse per block on a small chain*, and that is the honest result:
+  each table now carries 17 partitions, and every partition pays fixed page and
+  index overhead that only amortises at 100k+ blocks. The deduplication and lz4
+  gains are also invisible at this size: test blocks are far below the ~2 KB
+  TOAST threshold, so nothing is compressed yet, and the Ganache fixture blocks
+  carry few transactions, so the removed body copies are small.
+* What the change buys at scale, without claiming a number we did not measure:
+  partition pruning makes number-based queries touch one partition instead of
+  the whole table; `blocks.raw` no longer duplicates every transaction body;
+  `logs.raw` (a full second copy of every log) is gone; lz4 compresses every
+  TOAST payload once rows exceed the threshold, which real mainnet blocks do.
 
 ### 11. Orphan and reorg lifecycle
 

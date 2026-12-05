@@ -336,7 +336,12 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
       <section className="panel" aria-label="Raw block">
         <header className="panel-head">
           <h2 className="panel-title">Raw block JSON</h2>
-          <span className="badge badge-muted">verbatim from the node</span>
+          <span
+            className="badge badge-muted"
+            title="The node's block payload as stored; the transaction bodies live in the transactions table, so this copy keeps their hashes."
+          >
+            transactions as hashes
+          </span>
         </header>
         <JsonView value={block.raw} label="Raw block payload" testId="block-raw" />
       </section>

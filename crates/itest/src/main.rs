@@ -64,6 +64,7 @@ async fn main() -> Result<()> {
     check_search(&pool, &manifest, &mut report).await?;
     check_token_export(&pool, &manifest, &mut report).await?;
     check_dex_view(&pool, &manifest, &mut report).await?;
+    check_storage_layout(&pool, &mut report).await?;
     check_reorg(&pool, &rpc, &mut report).await?;
 
     let failures = report.checks.iter().filter(|c| !c.ok).count();
@@ -560,6 +561,92 @@ async fn check_dex_view(
             format!("{transfers} indexed transfers stay unlabelled: no known router exists on this chain"),
         );
     }
+    Ok(())
+}
+
+/// The storage layout of roadmap #10: the three hot tables are range-
+/// partitioned by block number, logs.raw is gone (typed columns hold every
+/// field), blocks.raw keeps transaction hashes instead of bodies, and lz4 is
+/// the database's TOAST compression. The per-block size is reported so the
+/// re-measurement is part of the evidence, not a side note.
+async fn check_storage_layout(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let kinds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT relname, relkind::text FROM pg_class
+         WHERE relnamespace = 'public'::regnamespace AND relname IN ('blocks','transactions','logs')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let partitioned = kinds.len() == 3 && kinds.iter().all(|(_, kind)| kind == "p");
+    if !partitioned {
+        report.fail(
+            "storage.layout",
+            format!("blocks/transactions/logs are not all partitioned: {kinds:?}"),
+        );
+        return Ok(());
+    }
+
+    let log_raw: Option<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_name = 'logs' AND column_name = 'raw'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if log_raw.is_some() {
+        report.fail("storage.layout", "logs still carries a raw column");
+        return Ok(());
+    }
+
+    let compression: String = sqlx::query_scalar("SHOW default_toast_compression")
+        .fetch_one(pool)
+        .await?;
+    if compression != "lz4" {
+        report.fail(
+            "storage.layout",
+            format!("default_toast_compression is {compression}, expected lz4"),
+        );
+        return Ok(());
+    }
+
+    // Every stored transaction entry in blocks.raw must be a hash string.
+    let bodies: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM blocks b, jsonb_array_elements(b.raw->'transactions') elem
+         WHERE b.tx_count > 0
+           AND jsonb_typeof(b.raw->'transactions') = 'array'
+           AND jsonb_typeof(elem) <> 'string'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if bodies > 0 {
+        report.fail(
+            "storage.layout",
+            format!("{bodies} transaction bodies are still stored inside blocks.raw"),
+        );
+        return Ok(());
+    }
+
+    let (blocks_n, tx_n, log_n): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks), (SELECT count(*) FROM transactions),
+                (SELECT count(*) FROM logs)",
+    )
+    .fetch_one(pool)
+    .await?;
+    // A partitioned parent has no storage of its own; the size lives in the
+    // partitions, so sum the whole tree.
+    let total: i64 = sqlx::query_scalar(
+        "WITH RECURSIVE tree AS (\n             SELECT inhrelid AS child FROM pg_inherits\n             WHERE inhparent = ANY(ARRAY['blocks','transactions','logs']::regclass[])\n           UNION ALL\n             SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.child\n         )\n         SELECT COALESCE(sum(pg_total_relation_size(child))::bigint, 0) FROM tree",
+    )
+    .fetch_one(pool)
+    .await?;
+    let per_block = if blocks_n > 0 { total / blocks_n } else { 0 };
+    report.pass(
+        "storage.layout",
+        format!(
+            "partitioned by block number, logs.raw dropped, lz4 set, blocks.raw holds hashes only; \
+             {blocks_n} blocks / {tx_n} txs / {log_n} logs in {} KiB (~{per_block} B per block incl. indexes)",
+            total / 1024
+        ),
+    );
     Ok(())
 }
 
