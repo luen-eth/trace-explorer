@@ -343,6 +343,39 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
     contracts.insert("nested".into(), json!({"address": abi::addr_json(nested)}));
     out.insert("nested".into(), json!({"contract": abi::addr_json(nested), "transactions": nested_txs}));
 
+    // ---- EIP-1967 proxy and its implementation ------------------------------
+    // The proxy holds no logic: every call is delegated to the implementation
+    // stored in the EIP-1967 slot. The implementation's ABI is therefore the
+    // ABI a caller of the proxy is actually interacting with.
+    let impl_artifact = load_artifact("FixtureImplementation")?;
+    let (impl_deploy_tx, implementation) =
+        deploy(node, a, &impl_artifact, &[], U256::ZERO, DEPLOY_GAS).await?;
+    let proxy_artifact = load_artifact("FixtureProxy")?;
+    let (proxy_deploy_tx, proxy_addr) =
+        deploy(node, a, &proxy_artifact, &[Arg::Addr(implementation)], U256::ZERO, DEPLOY_GAS).await?;
+    let impl_abi = load_artifact("FixtureImplementation")?;
+    let mut proxy_txs = Vec::new();
+    // A call targeting the proxy runs the implementation's code: setValue is
+    // not on the proxy, yet the transaction succeeds and emits its event.
+    let (h, s) = call(node, a, &impl_abi, proxy_addr, "setValue", &[Arg::U256(U256::from(42u64))], U256::ZERO, CALL_GAS).await?;
+    proxy_txs.push(tx(&h, s, "setValue(42) delegated through the proxy"));
+    let (h, s) = call(node, a, &impl_abi, proxy_addr, "value", &[], U256::ZERO, CALL_GAS).await?;
+    proxy_txs.push(tx(&h, s, "read value() through the proxy"));
+    contracts.insert(
+        "proxy".into(),
+        json!({"address": abi::addr_json(proxy_addr), "tx": proxy_deploy_tx,
+               "implementation": abi::addr_json(implementation)}),
+    );
+    contracts.insert(
+        "proxy_implementation".into(),
+        json!({"address": abi::addr_json(implementation), "tx": impl_deploy_tx}),
+    );
+    out.insert(
+        "proxy".into(),
+        json!({"proxy": abi::addr_json(proxy_addr), "implementation": abi::addr_json(implementation),
+               "transactions": proxy_txs}),
+    );
+
     // ---- ERC-4337 official EntryPoint -------------------------------------
     let ep_artifact = load_artifact("EntryPoint")?;
     match deploy(node, a, &ep_artifact, &[], U256::ZERO, 6_000_000).await {

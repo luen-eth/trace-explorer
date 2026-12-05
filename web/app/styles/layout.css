@@ -132,6 +132,18 @@
   font-size: 0.8125rem;
 }
 
+/* Sub-block inside a panel, e.g. the proxy's implementation ABI. */
+.panel-sub {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--border);
+}
+
+.panel-subtitle {
+  font-size: 0.875rem;
+  font-weight: 640;
+}
+
 /* Collapsible "more details" region (block page, state diff storage). */
 .panel-more {
   margin-top: 0.75rem;

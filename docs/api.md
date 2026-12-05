@@ -219,6 +219,8 @@ and clamps an expansion request to 1000 ids.
    "verified_at": "2026-12-05T12:00:00+00:00"},
  "proxy": {"kind": "eip1967", "implementation": "0x…", "beacon": null,
            "admin": null, "uups_candidate": true,
+           "implementation_abi": {"address": "0x…",
+                                   "abi": [ … ], "verification": "full"},
            "history": [{"kind": "eip1967", "first_seen_block": 30,
                         "last_seen_block": null, "implementation": "0x…"}]},
  "creations": [{"tx_hash": "0x…", "factory": "0x…", "succeeded": true}],
@@ -232,6 +234,11 @@ addresses); `verified_at` is when that comparison was recorded. Verification
 records are produced by `explorer-verify` (see `verifications/*.json`), which
 compares the on-chain runtime bytecode with the committed artifact and never
 re-runs the compiler.
+
+`proxy.implementation_abi` carries the implementation contract's verified ABI
+next to its address, because calls to a proxy are delegated there — that ABI is
+the one a caller of the proxy actually interacts with. It is never presented as
+the proxy's own source, and an unverified implementation yields `abi: null`.
 
 ## Logs
 

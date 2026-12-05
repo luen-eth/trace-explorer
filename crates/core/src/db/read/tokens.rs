@@ -755,6 +755,36 @@ pub async fn contract_detail(
     .fetch_all(pool)
     .await?;
 
+    // The ABI a caller of this contract is really interacting with: when it is
+    // a proxy, every call is delegated to the implementation, so that
+    // implementation's ABI is the meaningful one. It is returned next to the
+    // implementation address and never presented as this contract's own
+    // source — an unverified implementation yields null, not a guess.
+    let implementation_abi = match r
+        .try_get::<Option<Vec<u8>>, _>("implementation")
+        .ok()
+        .flatten()
+        .as_deref()
+    {
+        Some(impl_addr) => {
+            sqlx::query(
+                "SELECT abi, verification FROM contracts WHERE instance_id=$1 AND address=$2",
+            )
+            .bind(instance_id)
+            .bind(impl_addr)
+            .fetch_optional(pool)
+            .await?
+            .map(|ir| {
+                json!({
+                    "address": addr(impl_addr),
+                    "abi": ir.try_get::<Option<Value>, _>("abi").ok().flatten(),
+                    "verification": ir.try_get::<Option<String>, _>("verification").ok().flatten(),
+                })
+            })
+        }
+        None => None,
+    };
+
     let creations = sqlx::query(
         "SELECT tx_hash, block_number, trace_path, factory, succeeded, error FROM creation_attempts
          WHERE instance_id=$1 AND canonical AND predicted_address=$2 ORDER BY block_number DESC LIMIT 50",
@@ -800,6 +830,7 @@ pub async fn contract_detail(
             "beacon": addr_opt(r.try_get::<Option<Vec<u8>>, _>("beacon").ok().flatten().as_deref()),
             "admin": Value::Null,
             "clone_of": addr_opt(r.try_get::<Option<Vec<u8>>, _>("clone_of").ok().flatten().as_deref()),
+            "implementation_abi": implementation_abi,
             "history": history.iter().map(|h| json!({
                 "kind": h.get::<String, _>("kind"),
                 "first_seen_block": h.get::<i64, _>("first_seen_block"),

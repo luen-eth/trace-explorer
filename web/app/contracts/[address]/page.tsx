@@ -179,6 +179,26 @@ async function ContractDetailView({ address }: { address: string }) {
                 <span>{proxy.uups_candidate === true ? "yes" : proxy.uups_candidate === false ? "no" : MISSING}</span>
               </Field>
             </FieldList>
+            {proxy.implementation_abi ? (
+              <div className="panel-sub">
+                <p className="panel-note">
+                  Calls to this proxy are delegated to the implementation, so its ABI is the ABI a
+                  caller of this address is actually interacting with. It is shown here for
+                  reference and never presented as this proxy&apos;s own source.
+                </p>
+                <header className="panel-head">
+                  <h3 className="panel-subtitle">Implementation ABI</h3>
+                  <VerificationBadge verification={proxy.implementation_abi.verification} />
+                </header>
+                {proxy.implementation_abi.abi ? (
+                  <JsonView value={proxy.implementation_abi.abi} label="Implementation ABI" />
+                ) : (
+                  <p className="panel-note">
+                    The implementation contract has no verified ABI on record.
+                  </p>
+                )}
+              </div>
+            ) : null}
             {history.length === 0 ? (
               <p className="panel-note">No proxy implementation history was recorded.</p>
             ) : (

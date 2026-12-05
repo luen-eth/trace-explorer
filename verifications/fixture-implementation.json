@@ -1,0 +1,13 @@
+{
+  "name": "FixtureImplementation",
+  "manifest_key": "proxy_implementation",
+  "abi": "FixtureImplementation.abi",
+  "runtime": "FixtureImplementation.bin-runtime",
+  "source": "FixtureProxy.sol",
+  "compiler": {
+    "version": "0.8.28",
+    "evm_version": "paris",
+    "optimizer": { "enabled": true, "runs": 200 }
+  },
+  "note": "The implementation the fixture EIP-1967 proxy delegates to; its ABI is the ABI a caller of the proxy interacts with."
+}

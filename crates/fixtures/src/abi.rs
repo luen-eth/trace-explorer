@@ -76,6 +76,16 @@ pub const ARTIFACTS: &[(&str, &str, &str)] = &[
         include_str!("../../../fixtures/artifacts/EntryPoint.abi"),
         include_str!("../../../fixtures/artifacts/EntryPoint.bin"),
     ),
+    (
+        "FixtureProxy",
+        include_str!("../../../fixtures/artifacts/FixtureProxy.abi"),
+        include_str!("../../../fixtures/artifacts/FixtureProxy.bin"),
+    ),
+    (
+        "FixtureImplementation",
+        include_str!("../../../fixtures/artifacts/FixtureImplementation.abi"),
+        include_str!("../../../fixtures/artifacts/FixtureImplementation.bin"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -96,6 +106,8 @@ pub const RUNTIME_HASHES: &[(&str, &str)] = &[
     ("FixtureNested", include_str!("../../../fixtures/artifacts/FixtureNested.bin-runtime")),
     ("FixtureErc2309", include_str!("../../../fixtures/artifacts/FixtureErc2309.bin-runtime")),
     ("EntryPoint", include_str!("../../../fixtures/artifacts/EntryPoint.bin-runtime")),
+    ("FixtureProxy", include_str!("../../../fixtures/artifacts/FixtureProxy.bin-runtime")),
+    ("FixtureImplementation", include_str!("../../../fixtures/artifacts/FixtureImplementation.bin-runtime")),
 ];
 
 /// keccak256 of the official artifact's deployed bytecode, used to verify that

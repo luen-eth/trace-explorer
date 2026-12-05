@@ -653,12 +653,19 @@ export interface ProxyHistoryEntry {
   implementation?: Nullable<string>;
 }
 
+export interface ImplementationAbiInfo {
+  address?: Nullable<string>;
+  abi?: Nullable<unknown>;
+  verification?: Nullable<VerificationStatus>;
+}
+
 export interface ProxyInfo {
   kind?: Nullable<string>;
   implementation?: Nullable<string>;
   beacon?: Nullable<string>;
   admin?: Nullable<string>;
   uups_candidate?: Nullable<boolean>;
+  implementation_abi?: Nullable<ImplementationAbiInfo>;
   history?: ProxyHistoryEntry[];
 }
 

@@ -78,7 +78,7 @@ artifacts:
 		-o /out --overwrite \
 		/src/FixtureErc20.sol /src/FixtureErc721.sol /src/FixtureErc1155.sol \
 		/src/FixtureVault.sol /src/FixtureFactory.sol /src/FixtureNested.sol \
-		/src/FixtureErc2309.sol
+		/src/FixtureErc2309.sol /src/FixtureProxy.sol
 
 artifacts-check:
 	@for f in FixtureErc20 FixtureErc721 FixtureErc1155 FixtureVault FixtureFactory FixtureNested FixtureErc2309; do \
