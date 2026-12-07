@@ -10,27 +10,22 @@
 }
 
 .header-inner {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding-block: 0.6rem;
-}
-
-.header-top {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(14rem, 19rem);
   align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
+  gap: 0.65rem clamp(0.75rem, 2vw, 1.75rem);
+  padding-block: 0.75rem;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.65rem;
   color: var(--text);
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 1rem;
+  font-weight: 720;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
 }
 
 .brand:hover {
@@ -41,40 +36,35 @@
 .brand-mark {
   display: grid;
   place-items: center;
-  width: 1.9rem;
-  height: 1.9rem;
+  width: 2.125rem;
+  height: 2.125rem;
   border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--accent-contrast);
-  font-size: 1rem;
 }
 
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-  font-size: 0.95rem;
-}
-
-.brand-sub {
-  font-size: 0.6875rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+.brand-mark::before {
+  content: "";
+  width: 0.85rem;
+  aspect-ratio: 1;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: currentColor;
+  transform: rotate(45deg);
 }
 
 .search-form {
   display: flex;
-  flex: 1 1 22rem;
   gap: 0.4rem;
-  max-width: 34rem;
+  min-width: 0;
 }
 
 .search-input {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 0.45rem 0.6rem;
+  padding: 0.55rem 0.65rem;
+  font-size: 0.8rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border-strong);
@@ -88,6 +78,7 @@
 .main-nav {
   overflow-x: auto;
   scrollbar-width: thin;
+  padding: 0.25rem;
 }
 
 .main-nav-list {
@@ -98,7 +89,7 @@
 
 .nav-link {
   display: inline-block;
-  padding: 0.3rem 0.6rem;
+  padding: 0.45rem 0.65rem;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-weight: 550;
@@ -113,6 +104,31 @@
 .nav-link-active {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+@media (max-width: 1000px) {
+  .header-inner {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .header-inner .search-form {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 560px) {
+  .site-header {
+    position: static;
+    backdrop-filter: none;
+  }
+
+  .header-inner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nav-link {
+    padding-inline: 0.55rem;
+  }
 }
 
 /* buttons --------------------------------------------------------------- */

@@ -41,7 +41,7 @@
   border-bottom: none;
 }
 
-.col-right {
+.data-table .col-right {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -187,6 +187,10 @@
 .tab:hover {
   color: var(--text);
   text-decoration: none;
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
 }
 
 .tab-active {

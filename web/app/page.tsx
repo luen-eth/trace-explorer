@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { LatestBlocksSection, LatestTransactionsSection } from "@/components/dashboard/latest";
-import { OverviewSection } from "@/components/dashboard/overview";
+import { DashboardLiveSummary, OverviewSection } from "@/components/dashboard/overview";
 import { PageHeading } from "@/components/page-heading";
 import { StatsSkeleton, TableSkeleton } from "@/components/skeleton";
 
@@ -12,26 +12,30 @@ export const dynamic = "force-dynamic";
 export default function DashboardPage() {
   return (
     <>
-      <PageHeading
-        title="Chain overview"
-        subtitle="Blocks, transactions and indexer health for the chain this explorer indexes. Every figure below comes from the indexer API at request time."
-        testId="page-title"
-      />
-
-      {/* The overview streams in (three stat grids and a coverage banner).
-          The slot reserves its loaded height so nothing below moves. */}
-      <div className="overview-slot">
-        <Suspense fallback={<StatsSkeleton cards={4} />}>
-          <OverviewSection />
-        </Suspense>
+      <div className="dashboard-hero">
+        <div className="dashboard-intro">
+          <PageHeading
+            title="Chain overview"
+            subtitle="Explore indexed blocks, transactions, accounts and contracts."
+            testId="page-title"
+          />
+          <Link href="/status" className="dashboard-status-link">
+            Network status <span aria-hidden="true">→</span>
+          </Link>
+        </div>
+        <div className="dashboard-head-slot">
+          <Suspense fallback={<StatsSkeleton cards={3} />}>
+            <DashboardLiveSummary />
+          </Suspense>
+        </div>
       </div>
 
-      <div className="grid-2 lists">
-        <section className="panel" aria-label="Latest blocks">
+      <div className="grid-2 dashboard-activity">
+        <section className="panel" aria-labelledby="latest-blocks-title">
           <header className="panel-head">
-            <h2 className="panel-title">Latest blocks</h2>
-            <Link href="/blocks" className="link">
-              All blocks
+            <h2 className="panel-title" id="latest-blocks-title">Latest blocks</h2>
+            <Link href="/blocks" className="activity-link">
+              All blocks <span aria-hidden="true">→</span>
             </Link>
           </header>
           <Suspense fallback={<TableSkeleton rows={10} columns={6} label="Loading latest blocks" />}>
@@ -39,11 +43,11 @@ export default function DashboardPage() {
           </Suspense>
         </section>
 
-        <section className="panel" aria-label="Latest transactions">
+        <section className="panel" aria-labelledby="latest-transactions-title">
           <header className="panel-head">
-            <h2 className="panel-title">Latest transactions</h2>
-            <Link href="/txs" className="link">
-              All transactions
+            <h2 className="panel-title" id="latest-transactions-title">Latest transactions</h2>
+            <Link href="/txs" className="activity-link">
+              All transactions <span aria-hidden="true">→</span>
             </Link>
           </header>
           <Suspense
@@ -53,6 +57,10 @@ export default function DashboardPage() {
           </Suspense>
         </section>
       </div>
+
+      <Suspense fallback={<StatsSkeleton cards={4} />}>
+        <OverviewSection />
+      </Suspense>
     </>
   );
 }

@@ -14,22 +14,6 @@
   gap: 1rem;
 }
 
-/* The two latest-* panels stream in separately; reserving their loaded
-   height keeps the document from reflowing when the tables arrive. */
-/* The grid itself reserves the loaded height, so streaming content into the
-   two panels cannot change the document height on first paint. */
-.overview-slot {
-  min-height: 68rem;
-}
-
-.grid-2.lists {
-  min-height: 30rem;
-}
-
-.grid-2.lists > .panel {
-  min-height: 29.25rem;
-}
-
 .grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -37,23 +21,7 @@
 }
 
 @media (max-width: 860px) {
-  /* The two latest-* panels stream in separately; reserving their loaded
-   height keeps the document from reflowing when the tables arrive. */
-/* The grid itself reserves the loaded height, so streaming content into the
-   two panels cannot change the document height on first paint. */
-.overview-slot {
-  min-height: 68rem;
-}
-
-.grid-2.lists {
-  min-height: 30rem;
-}
-
-.grid-2.lists > .panel {
-  min-height: 29.25rem;
-}
-
-.grid-2 {
+  .grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -67,9 +35,9 @@
 }
 
 .page-title {
-  font-size: clamp(1.15rem, 3vw, 1.5rem);
-  font-weight: 680;
-  letter-spacing: -0.02em;
+  font-size: clamp(1.3rem, 3vw, 1.7rem);
+  font-weight: 720;
+  letter-spacing: -0.035em;
   overflow-wrap: anywhere;
 }
 
@@ -121,8 +89,8 @@
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.9375rem;
-  font-weight: 640;
+  font-size: 1rem;
+  font-weight: 680;
   letter-spacing: -0.01em;
 }
 
@@ -218,6 +186,7 @@
 }
 
 @media (max-width: 700px) {
+  .fields,
   .field-list {
     grid-template-columns: minmax(0, 1fr);
   }

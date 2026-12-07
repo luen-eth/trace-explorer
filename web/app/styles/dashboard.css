@@ -1,0 +1,105 @@
+.dashboard-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 32rem);
+  align-items: center;
+  gap: clamp(1rem, 3vw, 2.5rem);
+  padding: clamp(1.25rem, 4vw, 2.5rem);
+  background:
+    radial-gradient(ellipse at 88% 10%, rgb(66 145 240 / 34%), transparent 58%),
+    repeating-linear-gradient(135deg, transparent 0 31px, rgb(136 189 255 / 9%) 32px, transparent 33px 64px),
+    linear-gradient(110deg, #10203a, #113866);
+  border: 1px solid #244968;
+  border-radius: var(--radius);
+}
+
+.dashboard-intro .page-title {
+  color: #f5f9ff;
+  font-size: clamp(1.9rem, 4.3vw, 3.2rem);
+  line-height: 1.08;
+}
+
+.dashboard-intro .page-subtitle {
+  margin-top: 0.65rem;
+  color: #d0e1f8;
+  font-size: 0.95rem;
+}
+
+.dashboard-status-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.5rem;
+  margin-top: 0.8rem;
+  padding-inline: 0.8rem;
+  background: rgb(225 239 255 / 10%);
+  border: 1px solid #7899c1;
+  border-radius: var(--radius-sm);
+  color: #f5f9ff;
+  font-weight: 650;
+}
+
+.dashboard-status-link:hover {
+  background: rgb(225 239 255 / 20%);
+  text-decoration: none;
+}
+
+.dashboard-status-link:focus-visible {
+  outline-color: #f5f9ff;
+}
+
+.dashboard-head-slot {
+  min-width: 0;
+  min-height: 8.75rem;
+  display: grid;
+  align-items: stretch;
+}
+
+.dashboard-head-slot > .skeleton {
+  display: grid;
+  align-items: center;
+  padding: 1rem;
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+
+.dashboard-head-slot .stat-grid,
+.dashboard-head-slot .live-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.dashboard-head-slot .live-value {
+  font-size: clamp(1rem, 2vw, 1.5rem);
+  letter-spacing: -0.035em;
+}
+
+.dashboard-activity > .panel {
+  min-height: 25rem;
+}
+
+.dashboard-activity .panel-head {
+  margin-bottom: 0.8rem;
+}
+
+.activity-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.dashboard-activity .data-table td {
+  height: 2.05rem;
+  vertical-align: middle;
+}
+
+@media (max-width: 920px) {
+  .dashboard-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-activity {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

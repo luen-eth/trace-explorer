@@ -7,21 +7,14 @@ export function Header() {
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <div className="header-top">
-          <Link className="brand" href="/">
-            <span className="brand-mark" aria-hidden="true">
-              ◈
-            </span>
-            <span className="brand-text">
-              Trace Explorer
-              <span className="brand-sub">indexed chain data</span>
-            </span>
-          </Link>
-          <SearchForm />
-        </div>
+        <Link className="brand" href="/">
+          <span className="brand-mark" aria-hidden="true" />
+          <span>Trace Explorer</span>
+        </Link>
         <nav className="main-nav" aria-label="Main navigation">
           <NavLinks />
         </nav>
+        <SearchForm />
       </div>
     </header>
   );

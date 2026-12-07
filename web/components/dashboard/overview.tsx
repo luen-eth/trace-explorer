@@ -17,15 +17,29 @@ function text(value: string | null | undefined): string {
   return typeof value === "string" && value.length > 0 ? value : MISSING;
 }
 
+export async function DashboardLiveSummary() {
+  const result = await getStatusCached();
+  if (!result.ok) {
+    return <ErrorState error={result.error} testId="dashboard-error" />;
+  }
+
+  const { head, indexed } = result.data;
+  return (
+    <LiveHead
+      initialHead={num(head?.number)}
+      initialHash={head?.hash ?? null}
+      initialIndexed={num(indexed?.number)}
+    />
+  );
+}
+
 /**
- * Chain identity, head/lag, sync progress, measured counters, capabilities and
- * coverage. One status snapshot drives all of it, so nothing on this page can
- * disagree with itself.
+ * The network details share the request-scoped snapshot used by the head widget.
  */
 export async function OverviewSection() {
   const result = await getStatusCached();
   if (!result.ok) {
-    return <ErrorState error={result.error} testId="dashboard-error" />;
+    return null;
   }
 
   const status = result.data;
@@ -81,12 +95,6 @@ export async function OverviewSection() {
           </Field>
         </FieldList>
       </section>
-
-      <LiveHead
-        initialHead={headNumber}
-        initialHash={typeof head.hash === "string" ? head.hash : null}
-        initialIndexed={indexedNumber}
-      />
 
       <section className="panel" aria-label="Sync progress" data-testid="sync">
         <header className="panel-head">
