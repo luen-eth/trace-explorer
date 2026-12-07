@@ -11,14 +11,16 @@ COPY crates/core/Cargo.toml crates/core/Cargo.toml
 COPY crates/api/Cargo.toml crates/api/Cargo.toml
 COPY crates/indexer/Cargo.toml crates/indexer/Cargo.toml
 COPY crates/migrate/Cargo.toml crates/migrate/Cargo.toml
+COPY crates/cleanup/Cargo.toml crates/cleanup/Cargo.toml
 COPY crates/fixtures/Cargo.toml crates/fixtures/Cargo.toml
 COPY crates/bench/Cargo.toml crates/bench/Cargo.toml
 COPY crates/itest/Cargo.toml crates/itest/Cargo.toml
 
-RUN mkdir -p crates/core/src crates/api/src crates/indexer/src crates/migrate/src crates/fixtures/src crates/bench/src crates/itest/src \
+RUN mkdir -p crates/core/src crates/api/src crates/indexer/src crates/migrate/src crates/cleanup/src crates/fixtures/src crates/bench/src crates/itest/src \
     && echo "fn main() {}" > crates/api/src/main.rs \
     && echo "fn main() {}" > crates/indexer/src/main.rs \
     && echo "fn main() {}" > crates/migrate/src/main.rs \
+    && echo "fn main() {}" > crates/cleanup/src/main.rs \
     && echo "fn main() {}" > crates/fixtures/src/main.rs \
     && echo "fn main() {}" > crates/bench/src/main.rs \
     && echo "fn main() {}" > crates/itest/src/main.rs \
@@ -34,7 +36,8 @@ COPY fixtures/artifacts ./fixtures/artifacts
 RUN touch crates/*/src/main.rs crates/fixtures/src/bin/verify.rs crates/core/src/lib.rs \
     && cargo build --release --locked --bins \
     && strip target/release/explorer-api target/release/explorer-indexer \
-             target/release/explorer-migrate target/release/explorer-fixtures \
+             target/release/explorer-migrate target/release/explorer-cleanup \
+             target/release/explorer-fixtures \
              target/release/explorer-verify target/release/explorer-bench \
              target/release/explorer-itest
 
@@ -49,6 +52,7 @@ RUN apt-get update \
 COPY --from=builder /src/target/release/explorer-api /usr/local/bin/explorer-api
 COPY --from=builder /src/target/release/explorer-indexer /usr/local/bin/explorer-indexer
 COPY --from=builder /src/target/release/explorer-migrate /usr/local/bin/explorer-migrate
+COPY --from=builder /src/target/release/explorer-cleanup /usr/local/bin/explorer-cleanup
 COPY --from=builder /src/target/release/explorer-fixtures /usr/local/bin/explorer-fixtures
 COPY --from=builder /src/target/release/explorer-verify /usr/local/bin/explorer-verify
 COPY --from=builder /src/target/release/explorer-bench /usr/local/bin/explorer-bench

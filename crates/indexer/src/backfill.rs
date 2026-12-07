@@ -68,7 +68,8 @@ pub async fn run(
         }
 
         // Reorg / head-regression check before extending the chain.
-        if let Some(hash) = last_hash {
+        let mut reorg_failed = false;
+        if last_hash.is_some() {
             match resolve_reorg(&pool, &rpc, instance_id, start_block, cfg.reorg_depth).await {
                 Ok(resolution) => {
                     if let Some(new_next) = resolution {
@@ -92,10 +93,25 @@ pub async fn run(
                         next = head.saturating_add(1).max(start_block);
                         last_hash = ingest::canonical_hash_at(&pool, instance_id, head).await?;
                     }
-                    let _ = hash;
                 }
-                Err(e) => tracing::warn!(error = %e, "reorg check failed, will retry"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reorg check failed, will retry");
+                    reorg_failed = true;
+                }
             }
+        }
+
+        if reorg_failed {
+            // The stored branch and the checkpoint may need a rollback that did
+            // not complete. Ingesting now would extend a chain on top of a
+            // checkpoint that may still name the old branch, so skip this pass
+            // and retry the check through the same shutdown-aware poll as the
+            // rest of the loop.
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = tokio::time::sleep(cfg.poll_interval) => {}
+            }
+            continue;
         }
 
         let mut indexed = 0;
@@ -269,47 +285,28 @@ async fn resolve_reorg(
             depth,
             "no common ancestor within the reorg window; marking every indexed block non-canonical"
         );
-        let rows = sqlx::query(
-            "SELECT hash FROM blocks WHERE instance_id=$1 AND canonical ORDER BY number DESC",
-        )
-        .bind(instance_id)
-        .fetch_all(pool)
-        .await?;
-        for row in rows {
-            let h = B256::from_slice(&row.get::<Vec<u8>, _>("hash"));
-            let _ = ingest::orphan_block(pool, instance_id, &h).await;
-        }
-        sqlx::query("DELETE FROM indexer_checkpoints WHERE instance_id=$1")
-            .bind(instance_id)
-            .execute(pool)
-            .await?;
+        // The fallback, in one transaction: if it fails, the old branch and the
+        // checkpoint stay as they were and the next poll retries. It never
+        // returns a checkpoint that still claims a branch that is gone.
+        let orphaned = ingest::restart_from_start_block(pool, instance_id)
+            .await
+            .context("restarting after an exhausted reorg window")?;
+        tracing::warn!(orphaned, "canonical chain restarted from START_BLOCK");
         return Ok(Some(start_block));
     };
 
-    // Orphan every stored block above the common ancestor, newest first.
-    let rows = sqlx::query(
-        "SELECT hash FROM blocks WHERE instance_id=$1 AND canonical AND number > $2
-         ORDER BY number DESC",
-    )
-    .bind(instance_id)
-    .bind(ancestor as i64)
-    .fetch_all(pool)
-    .await?;
-    for row in &rows {
-        let h = B256::from_slice(&row.get::<Vec<u8>, _>("hash"));
-        let number = ingest::orphan_block(pool, instance_id, &h).await.unwrap_or(0);
-        tracing::warn!(
-            number,
-            hash = %explorer_core::util::hex::encode(h.as_slice()),
-            "orphaned block"
-        );
+    // Orphan every stored block above the common ancestor and move the
+    // checkpoint, in one transaction: a failure leaves both the old branch and
+    // the checkpoint as they were, so the next poll can retry from a state that
+    // is still self-consistent.
+    let orphaned = ingest::rollback_above(pool, instance_id, ancestor)
+        .await
+        .with_context(|| format!("rolling the canonical chain back to block {ancestor}"))?;
+    if orphaned > 0 {
+        tracing::warn!(ancestor, orphaned, "orphaned blocks above the common ancestor");
     }
 
     let _ = ingest::reconcile_canonical(pool, instance_id).await;
-    let ancestor_hash = ingest::canonical_hash_at(pool, instance_id, ancestor)
-        .await?
-        .context("common ancestor hash vanished")?;
-    ingest::set_checkpoint(pool, instance_id, "head", ancestor, &ancestor_hash).await?;
     if ancestor < stored_head {
         tracing::warn!(stored_head, node_head, ancestor, "canonical chain moved back");
     }

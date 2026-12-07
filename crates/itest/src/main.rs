@@ -4,9 +4,11 @@
 
 use std::path::Path;
 
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{keccak256, Address, B256, U256};
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use explorer_core::db::chain;
+use explorer_core::db::cleanup;
 use explorer_core::db::ingest::{self, BlockBundle};
 use explorer_core::db::read;
 use explorer_core::rpc::RpcClient;
@@ -66,6 +68,13 @@ async fn main() -> Result<()> {
     check_dex_view(&pool, &manifest, &mut report).await?;
     check_storage_layout(&pool, &mut report).await?;
     check_reorg(&pool, &rpc, &mut report).await?;
+    check_reorg_deep(&pool, &rpc, &mut report).await?;
+    check_orphan_cleanup(&pool, &mut report).await?;
+    check_orphan_retention(&pool, &mut report).await?;
+    check_orphan_fallback(&pool, &mut report).await?;
+    check_rollback_atomicity(&pool, &mut report).await?;
+    check_orphan_stamp(&pool, &mut report).await?;
+    check_balance_cache(&pool, &mut report).await?;
 
     let failures = report.checks.iter().filter(|c| !c.ok).count();
     for c in &report.checks {
@@ -851,6 +860,808 @@ async fn check_reorg(pool: &PgPool, rpc: &RpcClient, report: &mut Report) -> Res
         report.fail("reorg.rollback", detail);
     }
     Ok(())
+}
+
+/// A reorg deeper than the default 64-block window (roadmap #11): build a
+/// 70-block branch, let the indexer commit it, then rewind the node and tip
+/// the chain with a different block. Every block of the old branch must end
+/// up non-canonical and the new tip must become canonical. Empty blocks are
+/// mined on purpose: a transactional branch would be re-injected into the
+/// node's pool by `evm_revert` and would rewrite branch B behind our back.
+const DEEP_FORK_BLOCKS: u64 = 70;
+
+async fn check_reorg_deep(pool: &PgPool, rpc: &RpcClient, report: &mut Report) -> Result<()> {
+    if std::env::var("ALLOW_CHAIN_MUTATION").ok().as_deref() != Some("1") {
+        report.fail(
+            "reorg.deep",
+            "ALLOW_CHAIN_MUTATION=1 is required; this check reverts the chain and must only run on the isolated test stack",
+        );
+        return Ok(());
+    }
+    let instance = chain::active_instance(pool).await?.context("no instance")?;
+    let snapshot = rpc.call("evm_snapshot", json!([])).await?;
+    let snapshot = snapshot.as_str().unwrap_or("0x0").to_string();
+    let head_raw = rpc.call("eth_blockNumber", json!([])).await?;
+    let head = u64::from_str_radix(
+        head_raw.as_str().unwrap_or("0x0").trim_start_matches("0x"),
+        16,
+    )
+    .unwrap_or(0);
+
+    for _ in 0..DEEP_FORK_BLOCKS {
+        rpc.call("evm_mine", json!([])).await?;
+    }
+    let tip_number = head + DEEP_FORK_BLOCKS;
+    wait_indexed(pool, instance.id, tip_number, 600).await?;
+    // Capture branch A's indexed tip before reverting: the replacement tip
+    // must be a different block at the same height, or the fork did nothing.
+    // Empty branches can otherwise hash identically when Ganache stamps both
+    // within the same second.
+    let first_tip = block_hash_at(pool, instance.id, tip_number).await?;
+
+    // Rewind and replace the branch with a competing branch of the same
+    // length: the fork is 70 blocks deep on both sides, past the configured
+    // 64-block window, so a one-block replacement cannot hide the depth.
+    rpc.call("evm_revert", json!([snapshot])).await?;
+    // Move the replacement branch past branch A's timestamps so its empty
+    // blocks cannot hash to the same values at the same heights.
+    rpc.call("evm_increaseTime", json!([120])).await?;
+    for _ in 0..DEEP_FORK_BLOCKS {
+        rpc.call("evm_mine", json!([])).await?;
+    }
+
+    // The tip must become branch B's block: until the fork is resolved, the
+    // same height still holds branch A's block, so waiting on a canonical
+    // block alone would pass too early.
+    let mut new_tip: Option<B256> = None;
+    for _ in 0..600 {
+        let node_hash = rpc
+            .call(
+                "eth_getBlockByNumber",
+                json!([format!("0x{:x}", tip_number), false]),
+            )
+            .await
+            .ok()
+            .and_then(|b| b.get("hash").and_then(util::hex_b256));
+        if let Some(node_hash) = node_hash {
+            if block_hash_at(pool, instance.id, tip_number).await?.as_ref() == Some(&node_hash) {
+                new_tip = Some(node_hash);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    let (orphaned, stamped, canonical): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks WHERE instance_id=$1 AND NOT canonical
+                 AND number > $2 AND number <= $3),
+                (SELECT count(*) FROM blocks WHERE instance_id=$1 AND NOT canonical
+                 AND orphaned_at IS NOT NULL AND number > $2 AND number <= $3),
+                (SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical
+                 AND number > $2 AND number <= $3)",
+    )
+    .bind(instance.id)
+    .bind(head as i64)
+    .bind(tip_number as i64)
+    .fetch_one(pool)
+    .await?;
+    // One canonical block per height, and every canonical block above the
+    // start block names the canonical block below it as its parent.
+    let (duplicates, broken): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM (SELECT number FROM blocks
+                  WHERE instance_id=$1 AND canonical GROUP BY number HAVING count(*) > 1) d),
+                (SELECT count(*) FROM blocks a
+                   JOIN blocks b ON b.instance_id = a.instance_id
+                     AND b.number = a.number - 1 AND b.canonical
+                  WHERE a.instance_id=$1 AND a.canonical AND a.number > 0
+                    AND a.parent_hash <> b.hash)",
+    )
+    .bind(instance.id)
+    .fetch_one(pool)
+    .await?;
+    let checkpoint: Option<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT block_number, block_hash FROM indexer_checkpoints
+         WHERE instance_id=$1 AND name='head'",
+    )
+    .bind(instance.id)
+    .fetch_optional(pool)
+    .await?;
+    // The test node mines on a timer, so background production can add blocks
+    // above the sampled tip while this check runs. The checkpoint may therefore
+    // sit above it: it must name the canonical block at its own height, and the
+    // recovered tip must still be the canonical block at the tip height. An
+    // exact equality with the sampled tip would fail on a live node even
+    // though the rollback was correct.
+    let checkpoint_ok = match (&checkpoint, &new_tip) {
+        (Some((number, hash)), Some(tip)) => {
+            let canonical_at: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT hash FROM blocks WHERE instance_id=$1 AND number=$2 AND canonical",
+            )
+            .bind(instance.id)
+            .bind(number)
+            .fetch_optional(pool)
+            .await?;
+            let tip_canonical: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM blocks
+                 WHERE instance_id=$1 AND number=$2 AND hash=$3 AND canonical",
+            )
+            .bind(instance.id)
+            .bind(tip_number as i64)
+            .bind(tip.as_slice())
+            .fetch_one(pool)
+            .await?;
+            *number >= tip_number as i64 && canonical_at.as_ref() == Some(hash) && tip_canonical == 1
+        }
+        _ => false,
+    };
+
+    let tips_differ = matches!(
+        (&first_tip, &new_tip),
+        (Some(first), Some(replacement)) if first != replacement
+    );
+    let ok = tips_differ
+        && orphaned == DEEP_FORK_BLOCKS as i64
+        && stamped == DEEP_FORK_BLOCKS as i64
+        && canonical == DEEP_FORK_BLOCKS as i64
+        && duplicates == 0
+        && broken == 0
+        && checkpoint_ok;
+    let detail = format!(
+        "{DEEP_FORK_BLOCKS}-block branch orphaned={orphaned}/{} stamped={stamped}, \
+         replacement canonical={canonical}, tip hashes differ={tips_differ}; \
+         {duplicates} duplicate heights, {broken} broken parent links, \
+         checkpoint at the new tip={checkpoint_ok}",
+        DEEP_FORK_BLOCKS
+    );
+    if ok {
+        report.pass("reorg.deep", detail);
+    } else {
+        report.fail("reorg.deep", detail);
+    }
+    Ok(())
+}
+
+/// The retention job (roadmap #11): a dry run must report exactly what it
+/// would archive and delete nothing; `--apply` then archives it. With zero
+/// retention every orphan that has a provable age is eligible — the blocks
+/// the deep-fork check just orphaned, plus any earlier timestamped ones.
+async fn check_orphan_cleanup(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = chain::active_instance(pool).await?.context("no instance")?;
+    let before = count_eligible_orphans(pool, instance.id).await?;
+    let canonical_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical")
+            .bind(instance.id)
+            .fetch_one(pool)
+            .await?;
+
+    // Dry run: the report names the rows, the rows stay.
+    let dry = cleanup::cleanup_orphans(pool, instance.id, 0, false).await?;
+    let after_dry = count_eligible_orphans(pool, instance.id).await?;
+
+    // Apply: the eligible rows go, and no derived row is left behind without
+    // its block. The report in apply mode is what was actually deleted.
+    let applied = cleanup::cleanup_orphans(pool, instance.id, 0, true).await?;
+    let after_apply = count_eligible_orphans(pool, instance.id).await?;
+    let canonical_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical")
+            .bind(instance.id)
+            .fetch_one(pool)
+            .await?;
+    let dangling: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM transactions t
+         WHERE t.instance_id=$1 AND NOT EXISTS (
+           SELECT 1 FROM blocks b
+           WHERE b.instance_id=t.instance_id AND b.hash=t.block_hash)",
+    )
+    .bind(instance.id)
+    .fetch_one(pool)
+    .await?;
+    // A second apply has nothing left to do: cleanup is idempotent, and the
+    // canonical chain is untouched by both runs.
+    let again = cleanup::cleanup_orphans(pool, instance.id, 0, true).await?;
+
+    let ok = !dry.applied
+        && applied.applied
+        && dry.blocks == before
+        && after_dry == before
+        && applied.blocks == before
+        && after_apply == 0
+        && dangling == 0
+        // The live node keeps mining: cleanup must not remove a canonical
+        // block, but the count may grow while this check runs. An equality
+        // would fail on a healthy chain.
+        && canonical_after >= canonical_before
+        && again.applied
+        && again.blocks == 0;
+    let detail = format!(
+        "dry run reported {} blocks (deleted none, {before} still present); apply deleted {} \
+         blocks, {} eligible remain, {} derived rows left dangling, canonical {} -> {}; a second \
+         apply deleted {}",
+        dry.blocks,
+        applied.blocks,
+        after_apply,
+        dangling,
+        canonical_before,
+        canonical_after,
+        again.blocks
+    );
+    if ok && before >= DEEP_FORK_BLOCKS as i64 {
+        report.pass("orphan.cleanup", detail);
+    } else {
+        report.fail("orphan.cleanup", detail);
+    }
+    Ok(())
+}
+
+async fn count_eligible_orphans(pool: &PgPool, instance_id: i64) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM blocks
+         WHERE instance_id=$1 AND NOT canonical AND orphaned_at IS NOT NULL",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A throwaway chain instance for checks that need full control of the stored
+/// side of a fork. `active` is false, so the indexer and the API keep serving
+/// the real test chain; nothing here reads a node.
+async fn synthetic_instance(pool: &PgPool, tag: &str) -> Result<i64> {
+    let genesis = keccak256(tag.as_bytes());
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO chain_instances (chain_id, genesis_hash, rpc_url, label, start_block, active)
+         VALUES (0, $1, 'synthetic://itest', $2, 0, false)
+         ON CONFLICT (chain_id, genesis_hash, rpc_url, epoch) DO UPDATE SET
+           label = EXCLUDED.label, active = false
+         RETURNING id",
+    )
+    .bind(genesis.as_slice())
+    .bind(format!("itest-{tag}"))
+    .fetch_one(pool)
+    .await?;
+    for table in ["transactions", "blocks"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE instance_id = $1"))
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("DELETE FROM indexer_checkpoints WHERE instance_id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+fn branch_hash(branch: &str, number: u64) -> B256 {
+    keccak256(format!("{branch}-{number}").as_bytes())
+}
+
+fn synthetic_block(number: u64, hash: B256, parent: B256) -> BlockData {
+    BlockData {
+        number,
+        hash,
+        parent_hash: parent,
+        timestamp: 1_700_000_000 + number,
+        miner: None,
+        gas_limit: U256::ZERO,
+        gas_used: U256::ZERO,
+        base_fee: None,
+        difficulty: None,
+        total_difficulty: None,
+        size: None,
+        state_root: None,
+        transactions_root: None,
+        receipts_root: None,
+        logs_bloom: None,
+        extra_data: None,
+        mix_hash: None,
+        block_nonce: None,
+        sha3_uncles: None,
+        blob_gas_used: None,
+        excess_blob_gas: None,
+        withdrawals_root: None,
+        tx_hashes: Vec::new(),
+        raw: json!({"number": format!("0x{number:x}")}),
+    }
+}
+
+/// Store `branch` from block 0 to `tip` on an isolated instance and return its
+/// tip hash. Each block names its parent, so the chain is contiguous.
+async fn store_branch(pool: &PgPool, instance_id: i64, branch: &str, tip: u64) -> Result<B256> {
+    let mut parent = B256::ZERO;
+    for number in 0..=tip {
+        let hash = branch_hash(branch, number);
+        let bundle = BlockBundle {
+            block: synthetic_block(number, hash, parent),
+            txs: Vec::new(),
+            receipts: Vec::new(),
+        };
+        ingest::ingest_block(pool, instance_id, &bundle, false).await?;
+        parent = hash;
+    }
+    Ok(parent)
+}
+
+/// The retention boundary, on an isolated instance with controlled ages: an
+/// orphan older than the window is deleted with its derived rows, a young
+/// orphan and an orphan whose age cannot be proven are kept, canonical rows
+/// are never touched, and the preview deletes nothing.
+async fn check_orphan_retention(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = synthetic_instance(pool, "retention").await?;
+    store_branch(pool, instance, "R", 9).await?;
+
+    // One transaction occurrence per orphaned block, so deleting a block must
+    // also delete the rows that belong to it.
+    for number in [2u64, 3, 4] {
+        ingest::orphan_block(pool, instance, &branch_hash("R", number)).await?;
+        sqlx::query(
+            "INSERT INTO transactions
+             (instance_id, hash, block_hash, block_number, tx_index, from_addr, canonical, raw)
+             VALUES ($1, $2, $3, $4, 0, $5, false, '{}'::jsonb)",
+        )
+        .bind(instance)
+        .bind(branch_hash("R", number).as_slice())
+        .bind(branch_hash("R", number).as_slice())
+        .bind(number as i64)
+        .bind([0x11u8; 20].as_slice())
+        .execute(pool)
+        .await?;
+    }
+    // Controlled ages: block 2 is past the window, block 3 is fresh, block 4
+    // was orphaned before migration 0004 and has no provable age.
+    sqlx::query(
+        "UPDATE blocks SET orphaned_at = now() - interval '100 hours'
+         WHERE instance_id = $1 AND number = 2",
+    )
+    .bind(instance)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE blocks SET orphaned_at = NULL WHERE instance_id = $1 AND number = 4")
+        .bind(instance)
+        .execute(pool)
+        .await?;
+
+    let preview = cleanup::cleanup_orphans(pool, instance, 72, false).await?;
+    let preview_tx: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM transactions WHERE instance_id = $1")
+            .bind(instance)
+            .fetch_one(pool)
+            .await?;
+    // Total blocks and orphans that carry a provable age: the preview must
+    // leave both untouched, so it reports two stamped orphans (the old one and
+    // the young one) and deletes neither.
+    let after_preview: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks WHERE instance_id = $1),
+                (SELECT count(*) FROM blocks WHERE instance_id = $1 AND NOT canonical
+                 AND orphaned_at IS NOT NULL)",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+
+    let applied = cleanup::cleanup_orphans(pool, instance, 72, true).await?;
+    let after_apply: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks WHERE instance_id = $1),
+                (SELECT count(*) FROM blocks WHERE instance_id = $1 AND canonical),
+                (SELECT count(*) FROM blocks WHERE instance_id = $1 AND NOT canonical
+                 AND orphaned_at IS NULL),
+                (SELECT count(*) FROM transactions WHERE instance_id = $1)",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+    let again = cleanup::cleanup_orphans(pool, instance, 72, true).await?;
+
+    let preview_rows = preview
+        .per_table
+        .iter()
+        .find(|t| t.table == "transactions")
+        .map(|t| t.rows)
+        .unwrap_or(-1);
+    let applied_rows = applied
+        .per_table
+        .iter()
+        .find(|t| t.table == "transactions")
+        .map(|t| t.rows)
+        .unwrap_or(-1);
+    let ok = !preview.applied
+        && preview.blocks == 1
+        && preview.block_range == Some([2, 2])
+        && preview_rows == 1
+        && preview_tx == 3
+        && after_preview == (10, 2)
+        && applied.applied
+        && applied.blocks == 1
+        && applied_rows == 1
+        && after_apply == (9, 7, 1, 2)
+        && again.applied
+        && again.blocks == 0
+        && again.per_table.iter().all(|t| t.rows == 0);
+    let detail = format!(
+        "preview reported {} block / {} tx and deleted none ({} blocks, {} with a provable age \
+         still present); apply deleted {} block / {} tx, leaving {} blocks ({} canonical, \
+         1 unknown-age orphan) and {} tx; a second apply reported {}",
+        preview.blocks,
+        preview_rows,
+        after_preview.0,
+        after_preview.1,
+        applied.blocks,
+        applied_rows,
+        after_apply.0,
+        after_apply.1,
+        after_apply.3,
+        again.blocks
+    );
+    if ok {
+        report.pass("orphan.retention", detail);
+    } else {
+        report.fail("orphan.retention", detail);
+    }
+    Ok(())
+}
+
+/// The beyond-window fallback on an isolated instance: two competing branches
+/// 70 blocks apart force the fallback, which must mark every stored canonical
+/// block non-canonical, stamp it, and drop the checkpoint in one transaction;
+/// re-indexing the other branch from the start block must then produce
+/// continuous parent links, no duplicate heights and a checkpoint at its tip.
+async fn check_orphan_fallback(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = synthetic_instance(pool, "fallback").await?;
+    // Branch A, 70 blocks past block 0: what the indexer stored before the
+    // fork. Branch B is a different chain of the same length.
+    store_branch(pool, instance, "A", 70).await?;
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM blocks WHERE instance_id = $1 AND canonical")
+            .bind(instance)
+            .fetch_one(pool)
+            .await?;
+
+    // A transaction derived from branch A: the restart must orphan it too. A
+    // second instance with its own canonical branch is the isolation control:
+    // neither its blocks nor its derived rows may be touched.
+    sqlx::query(
+        "INSERT INTO transactions
+         (instance_id, hash, block_hash, block_number, tx_index, from_addr, canonical, raw)
+         VALUES ($1, $2, $3, 10, 0, $4, true, '{}'::jsonb)",
+    )
+    .bind(instance)
+    .bind(branch_hash("A", 10).as_slice())
+    .bind(branch_hash("A", 10).as_slice())
+    .bind([0x33u8; 20].as_slice())
+    .execute(pool)
+    .await?;
+    let other = synthetic_instance(pool, "fallback-other").await?;
+    store_branch(pool, other, "O", 3).await?;
+    sqlx::query(
+        "INSERT INTO transactions
+         (instance_id, hash, block_hash, block_number, tx_index, from_addr, canonical, raw)
+         VALUES ($1, $2, $3, 1, 0, $4, true, '{}'::jsonb)",
+    )
+    .bind(other)
+    .bind(branch_hash("O", 1).as_slice())
+    .bind(branch_hash("O", 1).as_slice())
+    .bind([0x44u8; 20].as_slice())
+    .execute(pool)
+    .await?;
+
+    let orphaned = ingest::restart_from_start_block(pool, instance).await?;
+    let after_fallback: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks WHERE instance_id = $1 AND canonical),
+                (SELECT count(*) FROM blocks WHERE instance_id = $1
+                 AND NOT canonical AND orphaned_at IS NOT NULL),
+                (SELECT count(*) FROM indexer_checkpoints WHERE instance_id = $1)",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+    // The derived row of branch A must follow its block, and the other
+    // instance must keep its canonical block and transaction.
+    let (derived_orphaned, other_canonical, other_derived): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM transactions
+                  WHERE instance_id = $1 AND block_hash = $2 AND NOT canonical),
+                (SELECT count(*) FROM blocks WHERE instance_id = $3 AND canonical),
+                (SELECT count(*) FROM transactions WHERE instance_id = $3 AND canonical)",
+    )
+    .bind(instance)
+    .bind(branch_hash("A", 10).as_slice())
+    .bind(other)
+    .fetch_one(pool)
+    .await?;
+
+    let tip = store_branch(pool, instance, "B", 70).await?;
+    let (broken, duplicates, above_head): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks a
+                   JOIN blocks b ON b.instance_id = a.instance_id
+                     AND b.number = a.number - 1 AND b.canonical
+                  WHERE a.instance_id = $1 AND a.canonical AND a.parent_hash <> b.hash),
+                (SELECT count(*) FROM (SELECT number FROM blocks
+                  WHERE instance_id = $1 AND canonical GROUP BY number HAVING count(*) > 1) d),
+                (SELECT count(*) FROM blocks WHERE instance_id = $1 AND canonical AND number > 70)",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+    let checkpoint: Option<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT block_number, block_hash FROM indexer_checkpoints
+         WHERE instance_id = $1 AND name = 'head'",
+    )
+    .bind(instance)
+    .fetch_optional(pool)
+    .await?;
+    let checkpoint_ok = checkpoint
+        .as_ref()
+        .map(|(number, hash)| *number == 70 && hash == &tip.as_slice().to_vec())
+        .unwrap_or(false);
+
+    // 71 blocks per branch: block 0 plus 70 above it.
+    let ok = stored == 71
+        && orphaned == 71
+        && after_fallback == (0, 71, 0)
+        && derived_orphaned == 1
+        && other_canonical == 4
+        && other_derived == 1
+        && broken == 0
+        && duplicates == 0
+        && above_head == 0
+        && checkpoint_ok;
+    let detail = format!(
+        "branch A canonical={stored}; fallback orphaned {orphaned} and left {} canonical / {} \
+         stamped / {} checkpoints, {derived_orphaned} derived row orphaned; instance isolation: \
+         {other_canonical} canonical blocks and {other_derived} canonical transaction kept; \
+         branch B re-indexed with {broken} broken parent links, {duplicates} duplicate heights, \
+         {above_head} blocks above its tip, checkpoint correct={checkpoint_ok}",
+        after_fallback.0, after_fallback.1, after_fallback.2
+    );
+    if ok {
+        report.pass("orphan.fallback", detail);
+    } else {
+        report.fail("orphan.fallback", detail);
+    }
+    Ok(())
+}
+
+/// The stamp a retry must not invent or move: a block that is already
+/// non-canonical with no stamp is a legacy row (orphaned before migration
+/// 0004) whose age cannot be proven, and an ordinary orphan keeps its first
+/// stamp. The retention policy reads only this stamp as proof of age.
+async fn check_orphan_stamp(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = synthetic_instance(pool, "stamp").await?;
+    store_branch(pool, instance, "S", 6).await?;
+
+    // Orphan block 3 normally, then make it look like a pre-0004 row: already
+    // non-canonical, no stamp. Block 4 stays an ordinary orphan.
+    ingest::orphan_block(pool, instance, &branch_hash("S", 3)).await?;
+    ingest::orphan_block(pool, instance, &branch_hash("S", 4)).await?;
+    let first: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT orphaned_at FROM blocks WHERE instance_id=$1 AND number=4",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+    sqlx::query("UPDATE blocks SET orphaned_at = NULL WHERE instance_id=$1 AND number=3")
+        .bind(instance)
+        .execute(pool)
+        .await?;
+
+    // Orphan both again. The retry must leave the legacy row undated and keep
+    // block 4's first stamp, so a retry can neither invent an age nor extend
+    // an episode's retention clock.
+    ingest::orphan_block(pool, instance, &branch_hash("S", 3)).await?;
+    ingest::orphan_block(pool, instance, &branch_hash("S", 4)).await?;
+    let (legacy, kept, canonical): (Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64) = sqlx::query_as(
+        "SELECT (SELECT orphaned_at FROM blocks WHERE instance_id=$1 AND number=3),
+                (SELECT orphaned_at FROM blocks WHERE instance_id=$1 AND number=4),
+                (SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical)",
+    )
+    .bind(instance)
+    .fetch_one(pool)
+    .await?;
+
+    let ok = first.is_some() && legacy.is_none() && kept == first && canonical == 5;
+    let detail = format!(
+        "retry on already orphaned blocks: legacy orphan stamped={}, ordinary orphan kept its \
+         first stamp={}, canonical blocks={canonical}",
+        legacy.is_some(),
+        kept == first
+    );
+    if ok {
+        report.pass("orphan.stamp", detail);
+    } else {
+        report.fail("orphan.stamp", detail);
+    }
+    Ok(())
+}
+
+/// A cached native balance is a hit only for the exact block hash it was read
+/// at. The same height on a different branch is another chain's balance, and
+/// it must never be labelled with the current canonical hash.
+async fn check_balance_cache(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = synthetic_instance(pool, "balance-cache").await?;
+    store_branch(pool, instance, "C", 6).await?;
+    let address = Address::from([0x55u8; 20]);
+    let canonical = ingest::canonical_hash_at(pool, instance, 5)
+        .await?
+        .context("no canonical block at height 5")?;
+
+    // A snapshot from another branch at the same height: the lookup must miss.
+    let old = branch_hash("C-old", 5);
+    insert_native_snapshot(pool, instance, &address, 5, &old, "1").await?;
+    let stale = read::address::native_balance(pool, None, instance, &address, Some(5)).await?;
+    let stale_source = stale["source"].as_str().unwrap_or("").to_string();
+
+    // A snapshot stamped with the canonical hash at that height is the hit.
+    insert_native_snapshot(pool, instance, &address, 5, &canonical, "7").await?;
+    let hit = read::address::native_balance(pool, None, instance, &address, Some(5)).await?;
+    let hit_source = hit["source"].as_str().unwrap_or("").to_string();
+    let hit_balance = hit["balance"].as_str().unwrap_or("").to_string();
+    let hit_hash = hit["block_hash"].as_str().unwrap_or("").to_string();
+    let expected_hash = format!("0x{}", util::hex::encode(canonical.as_slice()));
+
+    let ok = stale["balance"].is_null()
+        && stale_source == "unavailable"
+        && hit_source == "eth_getBalance (cached)"
+        && hit_balance == "7"
+        && hit_hash == expected_hash;
+    let detail = format!(
+        "same-height cache from another branch: served={} source={stale_source}; hit at the \
+         canonical hash: source={hit_source} balance={hit_balance} hash matches={}",
+        !stale["balance"].is_null(),
+        hit_hash == expected_hash
+    );
+    if ok {
+        report.pass("balance.cache", detail);
+    } else {
+        report.fail("balance.cache", detail);
+    }
+    Ok(())
+}
+
+async fn insert_native_snapshot(
+    pool: &PgPool,
+    instance_id: i64,
+    address: &Address,
+    number: u64,
+    hash: &B256,
+    balance: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO balance_snapshots
+           (instance_id, address, kind, balance, block_number, block_hash, source)
+         VALUES ($1, $2, 'native', $3::numeric, $4, $5, 'eth_getBalance')
+         ON CONFLICT (instance_id, address, kind, token, token_id) DO UPDATE SET
+           balance = EXCLUDED.balance, block_number = EXCLUDED.block_number,
+           block_hash = EXCLUDED.block_hash, checked_at = now()",
+    )
+    .bind(instance_id)
+    .bind(address.as_slice())
+    .bind(balance.to_string())
+    .bind(number as i64)
+    .bind(hash.as_slice())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The ancestor rollback is one transaction, so a failure cannot leave the
+/// checkpoint naming the old branch while some of its blocks are already
+/// orphans. Both failures are injected on an isolated synthetic instance: an
+/// ancestor that does not exist (fails before any write) and a trigger that
+/// aborts after the derived updates have run (fails mid-transaction).
+async fn check_rollback_atomicity(pool: &PgPool, report: &mut Report) -> Result<()> {
+    let instance = synthetic_instance(pool, "rollback").await?;
+    let tip = store_branch(pool, instance, "A", 9).await?;
+    ingest::set_checkpoint(pool, instance, "head", 9, &tip).await?;
+    // A derived row on block 8: it must survive a failed rollback and follow a
+    // successful one.
+    sqlx::query(
+        "INSERT INTO transactions
+         (instance_id, hash, block_hash, block_number, tx_index, from_addr, canonical, raw)
+         VALUES ($1, $2, $3, 8, 0, $4, true, '{}'::jsonb)",
+    )
+    .bind(instance)
+    .bind(branch_hash("A", 8).as_slice())
+    .bind(branch_hash("A", 8).as_slice())
+    .bind([0x66u8; 20].as_slice())
+    .execute(pool)
+    .await?;
+
+    let missing = ingest::rollback_above(pool, instance, 42).await;
+    let after_missing = rollback_state(pool, instance).await?;
+
+    // Fail after the derived-table updates, on the blocks update itself.
+    let function = format!("itest_abort_orphan_{instance}");
+    let trigger = format!("itest_abort_orphan_{instance}");
+    sqlx::query(&format!(
+        "CREATE OR REPLACE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.instance_id = {instance} AND NEW.number = 6 AND NEW.canonical = false THEN
+             RAISE EXCEPTION 'itest: injected rollback failure';
+           END IF;
+           RETURN NEW;
+         END $$"
+    ))
+    .execute(pool)
+    .await?;
+    sqlx::query(&format!("DROP TRIGGER IF EXISTS {trigger} ON blocks"))
+        .execute(pool)
+        .await?;
+    sqlx::query(&format!(
+        "CREATE TRIGGER {trigger} BEFORE UPDATE ON blocks
+         FOR EACH ROW EXECUTE FUNCTION {function}()"
+    ))
+    .execute(pool)
+    .await?;
+    let aborted = ingest::rollback_above(pool, instance, 4).await;
+    let after_abort = rollback_state(pool, instance).await?;
+    sqlx::query(&format!("DROP TRIGGER {trigger} ON blocks"))
+        .execute(pool)
+        .await?;
+    sqlx::query(&format!("DROP FUNCTION {function}()"))
+        .execute(pool)
+        .await?;
+
+    let rolled_back = ingest::rollback_above(pool, instance, 4).await?;
+    let after_success = rollback_state(pool, instance).await?;
+
+    // (canonical blocks, stamped orphans, checkpoint number, checkpoint hash,
+    //  canonical transaction occurrences)
+    let expected_missing = (10i64, 0i64, 9i64, tip.as_slice().to_vec(), 1i64);
+    let ok = missing.is_err()
+        && after_missing == expected_missing
+        && aborted.is_err()
+        && after_abort == expected_missing
+        && rolled_back == 5
+        && after_success
+            == (
+                5,
+                5,
+                4,
+                branch_hash("A", 4).as_slice().to_vec(),
+                0,
+            );
+    let detail = format!(
+        "missing ancestor rejected={} and left {} canonical/{} stamped at checkpoint {}; \
+         injected mid-rollback failure rejected={} and left {} canonical/{} stamped at checkpoint \
+         {}; real rollback orphaned {rolled_back}, leaving {} canonical/{} stamped at checkpoint \
+         {} with {} canonical transaction",
+        missing.is_err(),
+        after_missing.0,
+        after_missing.1,
+        after_missing.2,
+        aborted.is_err(),
+        after_abort.0,
+        after_abort.1,
+        after_abort.2,
+        after_success.0,
+        after_success.1,
+        after_success.2,
+        after_success.4
+    );
+    if ok {
+        report.pass("orphan.rollback", detail);
+    } else {
+        report.fail("orphan.rollback", detail);
+    }
+    Ok(())
+}
+
+async fn rollback_state(
+    pool: &PgPool,
+    instance_id: i64,
+) -> Result<(i64, i64, i64, Vec<u8>, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT (SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical),
+                (SELECT count(*) FROM blocks WHERE instance_id=$1 AND NOT canonical
+                 AND orphaned_at IS NOT NULL),
+                (SELECT block_number FROM indexer_checkpoints
+                 WHERE instance_id=$1 AND name='head'),
+                (SELECT block_hash FROM indexer_checkpoints
+                 WHERE instance_id=$1 AND name='head'),
+                (SELECT count(*) FROM transactions WHERE instance_id=$1 AND canonical)",
+    )
+    .bind(instance_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 async fn block_at(pool: &PgPool, instance_id: i64, number: u64) -> Result<Option<(Vec<u8>, Vec<u8>)>> {

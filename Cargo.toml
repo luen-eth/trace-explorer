@@ -5,6 +5,7 @@ members = [
   "crates/api",
   "crates/indexer",
   "crates/migrate",
+  "crates/cleanup",
   "crates/fixtures",
   "crates/bench",
   "crates/itest",

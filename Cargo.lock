@@ -1057,6 +1057,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "explorer-cleanup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "explorer-core",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "explorer-core"
 version = "0.1.0"
 dependencies = [

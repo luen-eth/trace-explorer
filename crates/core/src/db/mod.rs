@@ -1,8 +1,11 @@
+use std::borrow::Cow;
+
 use anyhow::{Context, Result};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 pub mod chain;
+pub mod cleanup;
 pub mod ingest;
 pub mod read;
 
@@ -39,6 +42,36 @@ pub async fn connect_with_retry(database_url: &str, attempts: u32) -> Result<PgP
     Err(last.unwrap_or_else(|| anyhow::anyhow!("could not connect to PostgreSQL")))
 }
 
+/// The embedded migrations, with one shipped defect substituted on execution.
+///
+/// Migration 0003 was shipped with `setval(seq, 0, …)` for an empty `logs`
+/// table. The identity sequence's minimum is 1, so a fresh database cannot
+/// apply it (a fresh install of the shipped file fails at that statement).
+/// The file and its recorded checksum must stay as shipped: existing
+/// deployments recorded that SHA-384, and SQLx validates it against the
+/// embedded file on every start. Only the SQL executed for version 3 is
+/// replaced here, so a fresh database runs the fixed statement and still
+/// records the shipped checksum, and an existing one keeps validating. The
+/// shipped file must stay byte-for-byte unchanged: editing it would change the
+/// embedded checksum and make every existing deployment fail validation.
+fn migrator() -> sqlx::migrate::Migrator {
+    // On an empty table `setval(…, 1, false)` restarts the sequence at 1;
+    // with rows, `setval(…, MAX(id), true)` continues above them.
+    const EMPTY_LOGS_SETVAL: &str = "(SELECT COALESCE(MAX(id), 0) + 1 FROM logs) - 1,";
+    const FIXED_LOGS_SETVAL: &str = "GREATEST((SELECT COALESCE(MAX(id), 0) FROM logs), 1),";
+
+    let mut migrator = sqlx::migrate!("../../migrations");
+    for migration in migrator.migrations.to_mut() {
+        if migration.version == 3 {
+            let sql = migration.sql.replace(EMPTY_LOGS_SETVAL, FIXED_LOGS_SETVAL);
+            if sql != *migration.sql {
+                migration.sql = Cow::Owned(sql);
+            }
+        }
+    }
+    migrator
+}
+
 /// Run the embedded migrations. `migrate` is a dedicated service, but the
 /// backend also verifies the schema before serving.
 ///
@@ -61,7 +94,7 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     sqlx::query("SET default_toast_compression = lz4")
         .execute(&mut *conn)
         .await?;
-    sqlx::migrate!("../../migrations")
+    migrator()
         .run(&mut *conn)
         .await
         .context("running migrations")?;
@@ -84,6 +117,47 @@ mod embedded_tests {
         assert!(
             !migrator.migrations.is_empty(),
             "no migrations were embedded at compile time"
+        );
+    }
+
+    #[test]
+    fn migration_0003_keeps_the_shipped_checksum() {
+        // SQLx validates `_sqlx_migrations.checksum` against the checksum the
+        // macro computed from the file at compile time, not against the SQL it
+        // executes. Substituting only `migration.sql` therefore keeps every
+        // database that recorded the shipped SHA-384 valid.
+        const SHIPPED_SHA384: &str =
+            "86fb21731abe85cc8761d68fcb4c7733c944ed20642c7aed05d6024be7d4ff47a5dc48ffbb53e28fdf87fc038299bacf";
+        let migrator = super::migrator();
+        let migration = migrator
+            .iter()
+            .find(|m| m.version == 3)
+            .expect("migration 3 is embedded");
+        assert_eq!(
+            crate::util::hex::encode(&migration.checksum),
+            SHIPPED_SHA384,
+            "migration 0003 must keep the checksum recorded by existing deployments"
+        );
+    }
+
+    #[test]
+    fn migration_0003_executes_the_fixed_setval() {
+        let migrator = super::migrator();
+        let migration = migrator
+            .iter()
+            .find(|m| m.version == 3)
+            .expect("migration 3 is embedded");
+        assert!(
+            migration
+                .sql
+                .contains("GREATEST((SELECT COALESCE(MAX(id), 0) FROM logs), 1)"),
+            "migration 0003 must run a setval that is valid on an empty logs table"
+        );
+        assert!(
+            !migration
+                .sql
+                .contains("(SELECT COALESCE(MAX(id), 0) + 1 FROM logs) - 1"),
+            "the shipped setval that fails on an empty logs table must be substituted"
         );
     }
 }

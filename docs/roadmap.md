@@ -19,7 +19,7 @@ is real, and what "done" means. Statuses come from
 | 8 | Address activity context | **done** for labels, first/last activity and funded-by in the API and page |
 | 9 | Token analytics and CSV export | done — CSV exports are byte-stable and the DEX view gates on known routers |
 | 10 | Storage for 100k+ blocks | done — partitioned, deduplicated raw, lz4, re-measured |
-| 11 | Orphan and reorg lifecycle | open — policy not implemented |
+| 11 | Orphan and reorg lifecycle | **done** — 19/19 integration checks on both fresh and upgraded databases |
 | 12 | Full mainnet history | open — a multi-hour archive run |
 | 13 | Beacon-chain devnet | open — needs a Kurtosis ethereum-package devnet |
 | 14 | Multiple chains in one UI | open — one chain instance per deployment |
@@ -152,6 +152,40 @@ Orphaned rows are kept forever and re-indexed blocks can duplicate raw.
 Done when: an orphan retention/archive policy exists, the reorg window is
 documented and tested beyond 64 blocks, and a cleanup job reports what it would
 remove before removing anything.
+
+Done (migration 0004): `blocks.orphaned_at` stamps a canonical-to-orphan
+transition (by `blocks.hash`; derived rows keep their own `block_hash` key). A
+repeat orphaning keeps the first stamp, and an already orphaned row with no
+stamp (orphaned before 0004) stays undated: its age is not provable. The
+retention policy is age-based — orphans older than `ORPHAN_RETENTION_HOURS`
+(default 72, wired into both compose cleanup services) are hard-deleted by
+`explorer-cleanup`: there is no archive table. A negative retention value is
+rejected. The job is a dry run unless `--apply` is passed (`make cleanup
+ARGS=--apply`); its report is exactly what the apply step deletes, and apply
+reports the rows it actually deleted.
+
+The reorg window (`REORG_DEPTH`, default 64) and its beyond-window fallback are
+documented in docs/architecture.md. The ancestor rollback is one transaction
+(`rollback_above`), so the checkpoint and the canonical rows move together; a
+failed reorg check skips the ingest pass and retries through the
+shutdown-aware poll. Both rollback paths are set-based per table. The itest
+defines a 70-block reorg (`reorg.deep`), the full dry-run/apply cycle
+(`orphan.cleanup`), the retention boundary on controlled timestamps
+(`orphan.retention`), retry stamp preservation (`orphan.stamp`), the
+branch-hash balance cache (`balance.cache`) and the fallback helper on an
+isolated synthetic instance (`orphan.fallback`), including derived-row
+orphaning and a second-instance isolation control.
+
+`orphan.fallback` verifies the database helper directly. `reorg.deep` verifies
+live branch replacement with distinct tip hashes and allows the checkpoint to
+advance as the node mines. The branch the indexer takes depends on when its
+poll sees the replacement. The indexer logs recorded the exhausted-window
+fallback during both verification runs.
+
+All 19 integration checks passed on PostgreSQL 16 and Ganache 7.7.3 with a
+fresh database and with a pre-existing version 3 database. The upgrade kept
+the original migration checksum and stored log, and a deliberately mismatched
+checksum was rejected.
 
 ### 12. Full mainnet history
 

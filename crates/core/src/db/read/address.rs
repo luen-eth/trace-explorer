@@ -176,13 +176,19 @@ pub async fn native_balance(
     };
 
     if let Some(row) = sqlx::query(
+        // The block hash is part of the lookup: a snapshot taken at another
+        // block at the same height is another branch's balance, and must never
+        // be labelled with the current canonical hash. `hash` is the canonical
+        // hash we are about to label the answer with; when it is NULL there is
+        // no block to attribute a cached read to, so nothing can hit.
         "SELECT balance FROM balance_snapshots
          WHERE instance_id=$1 AND address=$2 AND kind='native' AND token IS NULL
-           AND token_id IS NULL AND block_number=$3",
+           AND token_id IS NULL AND block_number=$3 AND block_hash=$4",
     )
     .bind(instance_id)
     .bind(address.as_slice())
     .bind(number as i64)
+    .bind(hash.map(|h| h.as_slice().to_vec()))
     .fetch_optional(pool)
     .await?
     {
@@ -230,21 +236,26 @@ pub async fn native_balance(
         }));
     }
 
-    sqlx::query(
-        "INSERT INTO balance_snapshots
-         (instance_id, address, token, kind, token_id, balance, block_number, block_hash, source)
-         VALUES ($1,$2,NULL,'native',NULL,$3,$4,$5,'eth_getBalance')
-         ON CONFLICT (instance_id, address, kind, token, token_id) DO UPDATE SET
-           balance = EXCLUDED.balance, block_number = EXCLUDED.block_number,
-           block_hash = EXCLUDED.block_hash, checked_at = now()",
-    )
-    .bind(instance_id)
-    .bind(address.as_slice())
-    .bind(u256_to_dec(balance))
-    .bind(number as i64)
-    .bind(hash.map(|h| h.as_slice().to_vec()))
-    .execute(pool)
-    .await?;
+    // A snapshot can only be attributed to a stored block. When the height has
+    // no canonical hash yet (the head columns can run ahead of indexing), the
+    // read is still returned, but it is not cached under a NULL hash.
+    if let Some(h) = hash {
+        sqlx::query(
+            "INSERT INTO balance_snapshots
+             (instance_id, address, token, kind, token_id, balance, block_number, block_hash, source)
+             VALUES ($1,$2,NULL,'native',NULL,$3::numeric,$4,$5,'eth_getBalance')
+             ON CONFLICT (instance_id, address, kind, token, token_id) DO UPDATE SET
+               balance = EXCLUDED.balance, block_number = EXCLUDED.block_number,
+               block_hash = EXCLUDED.block_hash, checked_at = now()",
+        )
+        .bind(instance_id)
+        .bind(address.as_slice())
+        .bind(u256_to_dec(balance))
+        .bind(number as i64)
+        .bind(h.as_slice().to_vec())
+        .execute(pool)
+        .await?;
+    }
 
     Ok(json!({
         "balance": crate::util::plain_dec(&u256_to_dec(balance)),

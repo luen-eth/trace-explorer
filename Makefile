@@ -28,6 +28,7 @@ help:
 	@echo "make verify         match committed verification records against on-chain bytecode"
 	@echo "make stress         generate extra load on the test chain"
 	@echo "make itest          run the integration checks against the test stack"
+	@echo "make cleanup        orphan retention dry run (ARGS=--apply deletes)"
 	@echo "make e2e            Playwright against the test frontend"
 	@echo "make bench          run the repeatable benchmarks"
 
@@ -122,6 +123,11 @@ itest:
 		--entrypoint /usr/local/bin/explorer-itest \
 		-v $(PWD)/.runtime:/manifest \
 		fixtures
+
+cleanup:
+	$(TEST_COMPOSE) run --rm \
+		--entrypoint /usr/local/bin/explorer-cleanup \
+		cleanup $(ARGS)
 
 scenario: fixtures
 

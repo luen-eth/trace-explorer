@@ -1,7 +1,7 @@
 use alloy_primitives::{Address, B256, U256};
 use anyhow::Result;
 use serde_json::{json, Value};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::decode::{self, Approval, DecodedLog, Standard, TokenHints, Transfer};
 use crate::types::{BlockData, ReceiptData, TxData};
@@ -112,7 +112,8 @@ pub async fn ingest_block(
 
     // Only one canonical block may exist per number.
     sqlx::query(
-        "UPDATE blocks SET canonical = false WHERE instance_id = $1 AND number = $2
+        "UPDATE blocks SET canonical = false, orphaned_at = now()
+         WHERE instance_id = $1 AND number = $2
          AND hash <> $3 AND canonical",
     )
     .bind(instance_id)
@@ -135,7 +136,9 @@ pub async fn ingest_block(
            miner = EXCLUDED.miner, gas_limit = EXCLUDED.gas_limit,
            gas_used = EXCLUDED.gas_used, base_fee = EXCLUDED.base_fee,
            tx_count = EXCLUDED.tx_count, canonical = true, raw = EXCLUDED.raw,
-           received_at = now()",
+           received_at = now(),
+           -- The block came back: its orphan age no longer applies.
+           orphaned_at = NULL",
     )
     .bind(instance_id)
     .bind(b.number as i64)
@@ -756,23 +759,28 @@ pub async fn enqueue_job(
     Ok(())
 }
 
+/// Every table that carries its block's `canonical` flag and its `block_hash`
+/// key. `orphan_block`, `reconcile_canonical`, the rollback paths and
+/// `db::cleanup` walk the same list, so they cannot drift apart.
+pub(crate) const DERIVED_TABLES: [&str; 9] = [
+    "transactions",
+    "receipts",
+    "logs",
+    "traces",
+    "token_transfers",
+    "token_approvals",
+    "nft_ownership",
+    "user_operations",
+    "creation_attempts",
+];
+
 /// Repair the invariant that a derived row is canonical only when its block
 /// is canonical. The ingest path already maintains it; this sweep also heals
 /// any row left behind by an interrupted or racing write, so a query can never
 /// see a canonical transfer from an orphaned block.
 pub async fn reconcile_canonical(pool: &PgPool, instance_id: i64) -> Result<u64> {
     let mut total = 0u64;
-    for table in [
-        "transactions",
-        "receipts",
-        "logs",
-        "traces",
-        "token_transfers",
-        "token_approvals",
-        "nft_ownership",
-        "user_operations",
-        "creation_attempts",
-    ] {
+    for table in DERIVED_TABLES {
         sqlx::query(&format!(
             "UPDATE {table} t SET canonical = false
              FROM blocks b
@@ -791,45 +799,202 @@ pub async fn reconcile_canonical(pool: &PgPool, instance_id: i64) -> Result<u64>
 /// (a reorg is not a reason to lose history); queries restrict to canonical.
 pub async fn orphan_block(pool: &PgPool, instance_id: i64, hash: &B256) -> Result<u64> {
     let mut tx = pool.begin().await?;
+    match orphan_block_in(&mut tx, instance_id, hash).await? {
+        Some(number) => {
+            tx.commit().await?;
+            Ok(number as u64)
+        }
+        // Nothing to orphan (already gone, or never stored): the caller decides
+        // what an unknown block means for its checkpoint, so this is not an
+        // error but it is also not a silent success.
+        None => {
+            tx.rollback().await?;
+            Ok(0)
+        }
+    }
+}
+
+/// The body of `orphan_block`, inside a caller-owned transaction, so a
+/// single-block orphaning can commit or fail as a whole.
+async fn orphan_block_in(
+    conn: &mut PgConnection,
+    instance_id: i64,
+    hash: &B256,
+) -> Result<Option<i64>> {
     let row = sqlx::query("SELECT number FROM blocks WHERE instance_id = $1 AND hash = $2")
         .bind(instance_id)
         .bind(hash.as_slice())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
-    let Some(row) = row else { return Ok(0) };
+    let Some(row) = row else { return Ok(None) };
     let number: i64 = row.get("number");
 
-    for table in [
-        "blocks",
-        "transactions",
-        "receipts",
-        "logs",
-        "traces",
-        "token_transfers",
-        "token_approvals",
-        "nft_ownership",
-        "user_operations",
-        "creation_attempts",
-    ] {
+    // `blocks` keys a block by `hash`, and is partitioned by `number`; both are
+    // part of the key, so the update names both. It also records *when* it was
+    // orphaned: the retention policy (db::cleanup) needs a provable age, and
+    // only this transition is it. The stamp is written only on a
+    // canonical-to-orphan transition: a repeated orphaning keeps the first
+    // stamp (a retry cannot push the retention clock forward and extend an
+    // episode), and a row that is already non-canonical with no stamp — one
+    // orphaned before migration 0004 — keeps its NULL. Its age is unknown, so
+    // retention must never be able to date it with the moment of a retry. A
+    // block that came back had its stamp cleared and starts a new episode.
+    sqlx::query(
+        "UPDATE blocks SET canonical = false,
+                orphaned_at = CASE WHEN canonical THEN now() ELSE orphaned_at END
+         WHERE instance_id = $1 AND number = $2 AND hash = $3",
+    )
+    .bind(instance_id)
+    .bind(number)
+    .bind(hash.as_slice())
+    .execute(&mut *conn)
+    .await?;
+
+    // Every derived table has its own `block_hash` column, which is the key its
+    // rows are addressed by.
+    for table in DERIVED_TABLES {
         sqlx::query(&format!(
             "UPDATE {table} SET canonical = false WHERE instance_id = $1 AND block_hash = $2"
         ))
         .bind(instance_id)
         .bind(hash.as_slice())
+        .execute(&mut *conn)
+        .await?;
+    }
+    // The block's durable queue goes with it; the caller moves the checkpoint.
+    sqlx::query("DELETE FROM index_jobs WHERE instance_id = $1 AND block_hash = $2")
+        .bind(instance_id)
+        .bind(hash.as_slice())
+        .execute(&mut *conn)
+        .await?;
+
+    Ok(Some(number))
+}
+
+/// The beyond-window fallback: no stored canonical block matches the node
+/// inside the reorg window, so where the chains part is not provable. Every
+/// canonical block becomes non-canonical, and only once that has succeeded is
+/// the checkpoint dropped, so a failure here can never leave a checkpoint that
+/// still claims the old branch. The caller re-indexes from the instance's start
+/// block. Returns the number of blocks that were orphaned.
+///
+/// Everything is one set-based transaction: the previous per-block loop issued
+/// a dozen statements per block, which is over a million statements for a
+/// 100,000-block history. One statement per table, each scoped to this
+/// instance, has the same effect and the same atomicity.
+pub async fn restart_from_start_block(pool: &PgPool, instance_id: i64) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    // Derived rows first, while the blocks they hang from are still canonical:
+    // the join reads one state for the whole table.
+    for table in DERIVED_TABLES {
+        sqlx::query(&format!(
+            "UPDATE {table} t SET canonical = false
+             FROM blocks b
+             WHERE b.instance_id = t.instance_id AND b.hash = t.block_hash
+               AND b.instance_id = $1 AND b.canonical AND t.canonical"
+        ))
+        .bind(instance_id)
         .execute(&mut *tx)
         .await?;
     }
-    // The checkpoint must move back to the common ancestor; the caller sets it.
+    // The block's durable queue belongs to the block, not to the height: it
+    // goes with it. A cached balance is keyed by the block hash and is a hit
+    // only for that hash, so it stays harmless and can be reused if the block
+    // returns to the canonical chain.
     sqlx::query(
-        "DELETE FROM index_jobs WHERE instance_id = $1 AND block_hash = $2",
+        "DELETE FROM index_jobs j USING blocks b
+         WHERE b.instance_id = j.instance_id AND b.hash = j.block_hash
+           AND b.instance_id = $1 AND b.canonical",
     )
     .bind(instance_id)
-    .bind(hash.as_slice())
     .execute(&mut *tx)
     .await?;
-
+    let orphaned = sqlx::query(
+        "UPDATE blocks SET canonical = false,
+                orphaned_at = CASE WHEN canonical THEN now() ELSE orphaned_at END
+         WHERE instance_id = $1 AND canonical",
+    )
+    .bind(instance_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("DELETE FROM indexer_checkpoints WHERE instance_id = $1")
+        .bind(instance_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(number as u64)
+    Ok(orphaned)
+}
+
+/// Move the canonical chain back to `ancestor` in one transaction: every
+/// canonical block above it becomes an orphan (with the same stamp rule as
+/// `orphan_block`), its derived rows and queued jobs follow, and the durable
+/// checkpoint is written to the ancestor before the transaction commits.
+///
+/// The whole rollback is one transaction on purpose. A per-block loop that
+/// committed each orphaning separately could leave a checkpoint naming a block
+/// that was already an orphan if it failed or was cancelled halfway; a restart
+/// would then have to repair the mismatch. Here a failure rolls the branch and
+/// the checkpoint back together, and the caller simply retries.
+pub async fn rollback_above(pool: &PgPool, instance_id: i64, ancestor: u64) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let ancestor_hash: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT hash FROM blocks WHERE instance_id = $1 AND number = $2 AND canonical",
+    )
+    .bind(instance_id)
+    .bind(ancestor as i64)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(ancestor_hash) = ancestor_hash else {
+        anyhow::bail!("common ancestor {ancestor} is not a stored canonical block");
+    };
+
+    for table in DERIVED_TABLES {
+        sqlx::query(&format!(
+            "UPDATE {table} t SET canonical = false
+             FROM blocks b
+             WHERE b.instance_id = t.instance_id AND b.hash = t.block_hash
+               AND b.instance_id = $1 AND b.canonical AND b.number > $2 AND t.canonical"
+        ))
+        .bind(instance_id)
+        .bind(ancestor as i64)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "DELETE FROM index_jobs j USING blocks b
+         WHERE b.instance_id = j.instance_id AND b.hash = j.block_hash
+           AND b.instance_id = $1 AND b.canonical AND b.number > $2",
+    )
+    .bind(instance_id)
+    .bind(ancestor as i64)
+    .execute(&mut *tx)
+    .await?;
+    let orphaned = sqlx::query(
+        "UPDATE blocks SET canonical = false,
+                orphaned_at = CASE WHEN canonical THEN now() ELSE orphaned_at END
+         WHERE instance_id = $1 AND canonical AND number > $2",
+    )
+    .bind(instance_id)
+    .bind(ancestor as i64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    sqlx::query(
+        "INSERT INTO indexer_checkpoints (instance_id, name, block_number, block_hash, updated_at)
+         VALUES ($1,'head',$2,$3,now())
+         ON CONFLICT (instance_id, name) DO UPDATE SET
+           block_number = EXCLUDED.block_number, block_hash = EXCLUDED.block_hash,
+           updated_at = now()",
+    )
+    .bind(instance_id)
+    .bind(ancestor as i64)
+    .bind(&ancestor_hash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(orphaned)
 }
 
 pub async fn set_checkpoint(

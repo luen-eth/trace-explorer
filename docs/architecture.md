@@ -45,16 +45,52 @@ browser
 * `blocks` keeps every observed block, with a partial unique index on
   `(instance_id, number) WHERE canonical` so only one block per height is served.
 * `transactions` are occurrences: the primary key is
-  `(instance_id, hash, block_hash)`, because the same transaction hash may
-  legitimately appear in more than one block across a reorg.
+  `(instance_id, hash, block_hash, block_number)`, because the same
+  transaction hash may legitimately appear in more than one block across a
+  reorg (the number joins the key because the table is partitioned — #10).
 * Every derived row (logs, transfers, approvals, NFT ownership, traces,
   creation attempts, user operations) carries `block_hash` and `canonical`.
   Orphaning a block flips every one of those rows in one transaction; nothing is
   deleted, so history is preserved.
 * The indexer checks `parent_hash` continuity on every inserted block and runs a
-  full ancestor walk (bounded by `REORG_DEPTH`) before extending the chain. On a
-  reorg it orphans the old branch, resets the checkpoint to the common ancestor
-  and re-indexes the new branch.
+  full ancestor walk (bounded by `REORG_DEPTH`, default 64) before extending the
+  chain. On a reorg it orphans the old branch and moves the checkpoint to the
+  common ancestor in one transaction (`rollback_above`); if that fails, neither
+  the branch nor the checkpoint moved, and the loop skips the ingest pass and
+  retries through its shutdown-aware poll. If no common ancestor is found within
+  the window, the indexer says so in the log, marks every indexed block
+  non-canonical, and only once that has succeeded drops the checkpoint and
+  re-indexes from `START_BLOCK` (`restart_from_start_block`) — a loud restart
+  rather than a silent guess, and a failed restart never leaves a checkpoint
+  claiming the old branch. Both rollback paths are set-based: one statement per
+  table and one for the checkpoint, scoped to the instance, instead of a dozen
+  statements per block.
+* Orphan lifecycle (roadmap #11): orphaning flips `canonical` (addressed by
+  `blocks.hash`, by `block_hash` in every derived table) and stamps
+  `blocks.orphaned_at`, but only on a canonical-to-orphan transition. Nothing
+  is deleted, so history is preserved and a block can come back (a snapshot
+  revert re-canonicalises it and clears the stamp). A repeated orphaning keeps
+  the first stamp, so a retry cannot extend an episode's retention clock; an
+  already orphaned row with no stamp (orphaned before migration 0004) stays
+  undated, because the moment of a retry is not the moment it was orphaned. The
+  retention policy lives in `explorer_core::db::cleanup` and the
+  `explorer-cleanup` job: orphaned blocks whose `orphaned_at` is older than
+  `ORPHAN_RETENTION_HOURS` (default 72, wired into the cleanup service's
+  environment in both compose files; a negative value is rejected rather than
+  making every orphan eligible at once) are deleted — their rows, every derived
+  row that belongs to them, that block's `index_jobs`, and any
+  `balance_snapshots` read cached at it — in one transaction. A cached native
+  balance is a hit only for the block hash it was read at, never merely for the
+  same height, so an old branch's balance cannot be labelled as its
+  replacement's. `daily_stats` is recomputed from canonical blocks, so counters
+  do not keep an archived orphan. This is a hard delete: there is no archive
+  table. The job is a dry run unless `--apply` is passed (`make cleanup
+  ARGS=--apply`); the dry run reads one repeatable-read snapshot, and the report
+  is the exact list of what the apply step would delete. Apply locks the
+  eligible block rows for its transaction, so a concurrent re-canonicalisation
+  waits instead of racing the deletes, and it reports the rows it actually
+  deleted. Orphans with no `orphaned_at` (rows orphaned before migration 0004)
+  have an unknown age and are never deleted automatically.
 * Enrichment workers re-check that the source block is still canonical inside the
   write transaction. A trace that arrives after a reorg is dropped, never
   attached to the orphaned branch.
@@ -95,6 +131,14 @@ partitioning requires; hash lookups ride per-partition indexes. Beyond 32M the
 DEFAULT partition catches the rows — to extend the range, create the next
 bucket (`CREATE TABLE …_pNNNNNNNNN PARTITION OF … FOR VALUES FROM (…) TO (…)`)
 and move the DEFAULT rows into it; nothing is ever dropped implicitly.
+
+Migration 0003 shipped with a `setval` that is invalid on an empty `logs`
+table (value 0, below the identity sequence's minimum of 1), so a fresh
+database cannot apply the shipped file. The file and its recorded SHA-384 stay
+untouched — existing deployments recorded it, and SQLx validates it on every
+start — and `db::migrate` substitutes only that statement when version 3
+executes. A fresh database runs the fixed statement and records the shipped
+checksum; an existing one keeps validating it.
 
 Deduplication, measured against a busy modern block (roadmap #10):
 

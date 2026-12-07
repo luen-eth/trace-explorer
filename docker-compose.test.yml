@@ -26,6 +26,9 @@ x-rust: &rust
     ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
     REORG_DEPTH: ${REORG_DEPTH:-64}
     CONFIRMATIONS: "0"
+    # Read by the explorer-cleanup job (roadmap #11); a negative value is
+    # rejected by the job instead of making every orphan eligible at once.
+    ORPHAN_RETENTION_HOURS: ${ORPHAN_RETENTION_HOURS:-72}
 
 services:
   postgres:
@@ -48,6 +51,16 @@ services:
   migrate:
     <<: *rust
     command: ["/usr/local/bin/explorer-migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Orphan retention job (roadmap #11). Dry run by default; `--apply` is
+  # passed explicitly, never by the stack itself.
+  cleanup:
+    <<: *rust
+    command: ["/usr/local/bin/explorer-cleanup"]
     restart: "no"
     depends_on:
       postgres:
