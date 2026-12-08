@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust tests and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml pins 1.99.1 with rustfmt + clippy, so this one
+      # command installs exactly the toolchain the repository expects.
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - name: Cargo tests
+        run: cargo test --workspace --locked
+
+      # Baseline warnings are out of scope, so don't deny warnings.
+      - name: Cargo clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+  web:
+    name: Web lint, build and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  stack:
+    name: Compose configs and fixture artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fixture artifacts and compose configs
+        run: make artifacts-check config-check config-check-external config-check-test
+
+      - name: Validate the PoS compose file
+        run: docker compose -f docker-compose.pos.yml config --quiet
+
+      - name: Performance gate unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v

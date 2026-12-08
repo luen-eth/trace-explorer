@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:perf": "PERF_E2E=1 playwright test --config=playwright.perf.config.ts"
   },
   "dependencies": {
     "next": "15.5.29",

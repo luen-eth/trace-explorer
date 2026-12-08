@@ -9,6 +9,9 @@ const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
  */
 export default defineConfig({
   testDir: "./e2e",
+  // The browser budget gate is opt-in and has its own config
+  // (playwright.perf.config.ts, `npm run test:perf`).
+  testIgnore: ["**/performance.spec.ts"],
   timeout: 90_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

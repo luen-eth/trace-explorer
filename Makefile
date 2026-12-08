@@ -11,6 +11,7 @@ CARGO_RUN = docker run --rm -v $(PWD):/src -w /src $(RUST_IMAGE) /usr/local/bin/
         artifacts artifacts-check \
         test unit-check clippy fmt \
         up-test down-test fixtures scenario itest stress e2e bench clean-images \
+        perf-gate perf-gate-unit \
         verify verify-pos
 
 help:
@@ -30,6 +31,8 @@ help:
 	@echo "make itest          run the integration checks against the test stack"
 	@echo "make cleanup        orphan retention dry run (ARGS=--apply deletes)"
 	@echo "make e2e            Playwright against the test frontend"
+	@echo "make perf-gate       opt-in read-path and browser budgets (API_URL, WEB_URL)"
+	@echo "make perf-gate-unit  unit tests for scripts/perf_gate.py"
 	@echo "make bench          run the repeatable benchmarks"
 
 up:
@@ -136,6 +139,21 @@ stress:
 
 e2e:
 	cd web && E2E_BASE_URL=http://localhost:$${TEST_FRONTEND_PORT:-3001} npm run test:e2e
+
+# Opt-in gate against a stack that is already running and seeded. It starts,
+# seeds and mutates nothing: the Python gate measures the HTTP read paths, then
+# Playwright measures the production frontend with Chromium. Override the
+# targets with API_URL / WEB_URL.
+perf-gate:
+	@API_URL="$${API_URL:-http://127.0.0.1:$${TEST_API_PORT:-8081}}" ; \
+	WEB_URL="$${WEB_URL:-http://localhost:$${TEST_FRONTEND_PORT:-3001}}" ; \
+	echo "perf-gate api: $$API_URL" ; \
+	echo "perf-gate web: $$WEB_URL" ; \
+	python3 scripts/perf_gate.py --base-url "$$API_URL" && \
+	cd web && PERF_E2E=1 PERF_BASE_URL="$$WEB_URL" npm run test:perf
+
+perf-gate-unit:
+	python3 -m unittest discover -s scripts -p "test_*.py" -v
 
 bench:
 	docker run --rm --network evm-explorer-test_default \
