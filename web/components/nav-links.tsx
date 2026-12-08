@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/chain-link";
 import { usePathname } from "next/navigation";
 
 import { NAV_LINKS } from "@/lib/routes";

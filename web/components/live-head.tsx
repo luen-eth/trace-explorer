@@ -1,11 +1,13 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/chain-link";
 import { useEffect, useState } from "react";
 
 import { MISSING, formatInt } from "@/lib/format";
 import { blockPath } from "@/lib/routes";
 import { truncateMiddle } from "@/lib/units";
+import { withChain } from "@/lib/chains";
+import { useChainId } from "./chain-context";
 
 type LiveMode = "connecting" | "live" | "polling";
 
@@ -64,6 +66,7 @@ export function LiveHead({
   initialHash: string | null;
   initialIndexed: number | null;
 }) {
+  const chain = useChainId();
   const [state, setState] = useState<HeadState>({
     number: initialHead,
     hash: initialHash,
@@ -74,11 +77,11 @@ export function LiveHead({
 
   useEffect(() => {
     let disposed = false;
-    const source = new EventSource("/api/v1/events");
+    const source = new EventSource(withChain("/api/v1/events", chain));
 
     async function resync() {
       try {
-        const response = await fetch("/api/v1/status", { cache: "no-store" });
+        const response = await fetch(withChain("/api/v1/status", chain), { cache: "no-store" });
         if (!response.ok) return;
         const payload: unknown = await response.json();
         if (disposed || !isRecord(payload)) return;
@@ -148,7 +151,7 @@ export function LiveHead({
       window.clearInterval(interval);
       source.close();
     };
-  }, []);
+  }, [chain]);
 
   const lag =
     state.number !== null && state.indexed !== null ? Math.max(0, state.number - state.indexed) : null;

@@ -1,4 +1,6 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
+import { configuredChains, requestChain } from "@/lib/chain-server";
+import { withChain } from "@/lib/chains";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
@@ -172,7 +174,7 @@ async function SearchResults({ query }: { query: string }) {
   if (results.length === 1) {
     const only = results[0];
     const target = only ? targetFor(only) : null;
-    if (target) redirect(target);
+    if (target) redirect(withChain(target, configuredChains().length > 1 ? (await requestChain()).id : null));
   }
 
   return (

@@ -1,4 +1,4 @@
-# Every target runs in Docker. Host Rust, Node.js or PostgreSQL are not needed.
+# Runtime stacks use Docker. Local gates use Python/Node without compiling the app.
 SHELL := /bin/bash
 COMPOSE := docker compose
 TEST_COMPOSE := docker compose -f docker-compose.test.yml -p evm-explorer-test
@@ -14,7 +14,34 @@ CARGO_RUN = docker run --rm -v $(PWD):/src -w /src $(RUST_IMAGE) /usr/local/bin/
         perf-gate perf-gate-unit \
         verify verify-pos
 
+.PHONY: test-local test-matrix itest-pos e2e-pos a11y indexer-lag configure-local
+
+configure-local:
+	python3 scripts/configure_local.py
+
+# These targets never build or pull images. Each matrix run uses a newly named
+# disposable project and fails clearly when prebuilt application images lack.
+test-local:
+	python3 -m unittest discover -s scripts -p 'test_*.py' -v
+	cd web && npm run test:unit
+
+test-matrix:
+	python3 scripts/local_matrix.py
+
+itest-pos:
+	python3 scripts/local_matrix.py --profile pos --stage itest
+
+e2e-pos:
+	python3 scripts/local_matrix.py --profile pos --stage e2e
+
+a11y:
+	cd web && npm run test:a11y
+
+indexer-lag:
+	python3 scripts/indexer_lag.py $(ARGS)
+
 help:
+	@echo "make configure-local  create private .env for a new database; preserves existing files"
 	@echo "make up             start the whole stack (docker compose up --build -d)"
 	@echo "make down           stop the stack, keep volumes"
 	@echo "make logs           follow all logs"
@@ -121,11 +148,7 @@ verify-pos:
 	docker compose -f docker-compose.pos.yml -p ethereum-pos-explorer run --rm verify --verifications /verifications --manifest /manifest/pos.json
 
 itest:
-	$(TEST_COMPOSE) run --rm -e ALLOW_CHAIN_MUTATION=1 \
-		-e ITEST_OUTPUT=/manifest/itest.json \
-		--entrypoint /usr/local/bin/explorer-itest \
-		-v $(PWD)/.runtime:/manifest \
-		fixtures
+	python3 scripts/local_matrix.py --profile ganache --stage itest
 
 cleanup:
 	$(TEST_COMPOSE) run --rm \
@@ -156,11 +179,8 @@ perf-gate-unit:
 	python3 -m unittest discover -s scripts -p "test_*.py" -v
 
 bench:
-	docker run --rm --network evm-explorer-test_default \
-		-v $(PWD):/src -w /src \
-		-e DATABASE_URL=postgres://explorer:explorer@postgres:5432/explorer \
-		-e RPC_HTTP_URL=http://ganache:7545 \
-		$(TEST_IMAGE) /usr/local/bin/explorer-bench
+	$(TEST_COMPOSE) run --rm --no-deps --no-build --pull never \
+		--entrypoint /usr/local/bin/explorer-bench fixtures
 
 clean-images:
 	-docker image rm $(RUST_IMAGE) $(TEST_IMAGE) evm-explorer/web:dev evm-explorer/web:test

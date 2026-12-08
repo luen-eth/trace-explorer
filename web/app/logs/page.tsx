@@ -1,4 +1,5 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
+import { ChainField } from "@/components/chain-context";
 import { Suspense } from "react";
 
 import { AddressLink } from "@/components/address-link";
@@ -64,6 +65,7 @@ export default async function LogsPage({
       />
 
       <form className="panel filter-form" action="/logs" method="get" aria-label="Log search">
+        <ChainField />
         <div className="filter-grid">
           <label className="filter-field">
             <span>Address</span>

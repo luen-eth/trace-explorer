@@ -34,3 +34,7 @@ perf-results.json
 
 # Generated knowledge graph (graphify tool)
 graphify-out/
+
+# Local Python verification caches
+__pycache__/
+*.pyc

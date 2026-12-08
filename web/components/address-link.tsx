@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 import { addressPath } from "@/lib/routes";
 import { MISSING } from "@/lib/format";

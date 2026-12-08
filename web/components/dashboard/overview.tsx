@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 import { EstimateBadge, SupportBadge } from "@/components/badge";
 import { CoverageBanners, CoverageSummaryLine } from "@/components/coverage-banner";

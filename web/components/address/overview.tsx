@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 import { AddressLink } from "@/components/address-link";
 import { Amount } from "@/components/amount";

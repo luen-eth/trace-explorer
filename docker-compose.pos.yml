@@ -17,7 +17,7 @@ x-rust: &rust
   restart: unless-stopped
   environment:
     RUST_LOG: ${RUST_LOG:-info}
-    DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     RPC_HTTP_URL: http://anvil:8545
     CHAIN_LABEL: ethereum-pos-devnet
     START_BLOCK: "0"
@@ -54,7 +54,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: explorer
-      POSTGRES_PASSWORD: explorer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local environment}
       POSTGRES_DB: explorer
     volumes:
       - pgdata-pos:/var/lib/postgresql/data
@@ -70,7 +70,7 @@ services:
     command: ["/usr/local/bin/explorer-migrate"]
     restart: "no"
     environment:
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     depends_on:
       postgres:
         condition: service_healthy
@@ -80,7 +80,7 @@ services:
     command: ["/usr/local/bin/explorer-api"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: http://anvil:8545
       API_BIND: 0.0.0.0
       API_PORT: 8080
@@ -106,7 +106,7 @@ services:
     command: ["/usr/local/bin/explorer-indexer"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: http://anvil:8545
       CHAIN_LABEL: ethereum-pos-devnet
       START_BLOCK: "0"
@@ -140,6 +140,8 @@ services:
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8080
+      EXPLORER_CHAINS: "${EXPLORER_CHAINS:-}"
+      BEACON_API_URL: "${BEACON_API_URL:-}"
       NEXT_TELEMETRY_DISABLED: "1"
       PORT: "3000"
       HOSTNAME: 0.0.0.0
@@ -164,7 +166,7 @@ services:
       FIXTURE_RPC_URL: http://anvil:8545
       RPC_HTTP_URL: http://anvil:8545
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     volumes:
       - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
     depends_on:
@@ -180,7 +182,7 @@ services:
     command: ["--verifications", "/verifications", "--manifest", "/manifest/pos.json"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     volumes:
       - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
       - ./verifications:/verifications:ro

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 import { Suspense } from "react";
 
 import { AddressLink } from "@/components/address-link";

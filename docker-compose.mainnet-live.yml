@@ -14,11 +14,11 @@ x-rust: &rust
   restart: unless-stopped
   environment:
     RUST_LOG: ${RUST_LOG:-info}
-    DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     RPC_HTTP_URL: ${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}
     CHAIN_LABEL: ethereum-mainnet
     START_BLOCK: ${START_BLOCK:-head-15}
-    END_BLOCK: ${END_BLOCK:-100000}
+    END_BLOCK: "${END_BLOCK-}"
     CONFIRMATIONS: ${CONFIRMATIONS:-0}
     POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-1500}
     FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
@@ -39,7 +39,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: explorer
-      POSTGRES_PASSWORD: explorer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local environment}
       POSTGRES_DB: explorer
     volumes:
       - pgdata-live:/var/lib/postgresql/data
@@ -63,7 +63,7 @@ services:
     command: ["/usr/local/bin/explorer-api"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: ${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}
       API_BIND: 0.0.0.0
       API_PORT: 8080
@@ -89,7 +89,7 @@ services:
     command: ["/usr/local/bin/explorer-indexer"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: ${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}
       CHAIN_LABEL: ethereum-mainnet
       START_BLOCK: ${START_BLOCK:-head-15}
@@ -125,6 +125,8 @@ services:
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8080
+      EXPLORER_CHAINS: "${EXPLORER_CHAINS:-}"
+      BEACON_API_URL: "${BEACON_API_URL:-}"
       NEXT_TELEMETRY_DISABLED: "1"
       PORT: "3000"
       HOSTNAME: 0.0.0.0

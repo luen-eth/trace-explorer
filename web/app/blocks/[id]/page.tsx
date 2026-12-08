@@ -1,7 +1,8 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 import { Suspense } from "react";
 
 import { AddressLink } from "@/components/address-link";
+import { BeaconPanel } from "@/components/beacon-panel";
 import { Amount } from "@/components/amount";
 import { CanonicalBadge, StatusBadge } from "@/components/badge";
 import { NotIndexedState } from "@/components/empty-state";
@@ -200,8 +201,9 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
             </span>
           </Field>
           <Field label="Finality">
-            <Badge tone="muted" title={block.finality?.reason ?? undefined}>
-              not available
+            <Badge tone={block.finality?.status === "finalized" ? "ok" : "muted"} title={block.finality?.reason ?? undefined}>
+              {block.finality?.status === "finalized" ? "finalized"
+                : block.finality?.status === "not_finalized" ? "not finalized" : "not available"}
             </Badge>
           </Field>
           <Field label="Producer">
@@ -268,6 +270,8 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
           </FieldList>
         </details>
       </section>
+
+      <BeaconPanel observation={block.beacon} />
 
       <section className="panel" aria-label="Block transactions">
         <header className="panel-head">

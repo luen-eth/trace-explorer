@@ -279,3 +279,25 @@
     align-items: flex-start;
   }
 }
+/* A URL-scoped network selector and an honest coverage summary on every page. */
+.chain-selector, .network-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 1rem;
+}
+.chain-selector select {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+}
+.network-summary { color: var(--text-muted); font-size: 0.78rem; }
+.network-summary strong { color: var(--text); }
