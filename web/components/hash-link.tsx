@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 import { MISSING } from "@/lib/format";
 import { blockPath, nftCollectionPath, tokenPath, txPath } from "@/lib/routes";

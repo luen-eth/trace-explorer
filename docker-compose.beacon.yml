@@ -1,0 +1,21 @@
+# Overlay docker-compose.external.yml; use a NEW, explicit Compose project.
+# Endpoints must be reachable from the explorer containers.
+services:
+  backend:
+    environment:
+      RPC_HTTP_URL: ${BEACON_EXECUTION_RPC_URL:?Set the Kurtosis execution RPC URL}
+      CHAIN_LABEL: ethereum-beacon-devnet
+  indexer:
+    environment:
+      RPC_HTTP_URL: ${BEACON_EXECUTION_RPC_URL:?Set the Kurtosis execution RPC URL}
+      CHAIN_LABEL: ethereum-beacon-devnet
+      START_BLOCK: "0"
+      END_BLOCK: ""
+      POLL_INTERVAL_MS: "500"
+      PROBE_CAPABILITIES: "true"
+      TRACE_ENABLED: "true"
+  frontend:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      BEACON_API_URL: ${BEACON_API_URL:?Set the matching Kurtosis beacon REST URL}

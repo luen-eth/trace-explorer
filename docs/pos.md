@@ -1,5 +1,9 @@
 # Local post-merge (Ethereum 2.0 era) devnet
 
+Set up the private database environment as described in the
+[quick start](../README.md#quick-start) before starting a new stack.
+Preserve the credentials of any existing database volume.
+
 ```bash
 docker compose -f docker-compose.pos.yml up --build -d
 # frontend http://localhost:3004 · API http://localhost:8084 · RPC http://localhost:8547

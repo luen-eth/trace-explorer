@@ -11,7 +11,7 @@ export async function GET() {
   const started = Date.now();
   let backend = false;
   try {
-    const res = await fetch(`${backendOrigin()}/health/live`, {
+    const res = await fetch(`${await backendOrigin()}/health/live`, {
       cache: "no-store",
       signal: AbortSignal.timeout(2000),
     });

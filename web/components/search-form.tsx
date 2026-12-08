@@ -1,6 +1,11 @@
+"use client";
+
+import { ChainField } from "./chain-context";
+
 export function SearchForm({ defaultValue }: { defaultValue?: string }) {
   return (
     <form className="search-form" action="/search" method="get" role="search">
+      <ChainField />
       <label className="visually-hidden" htmlFor="site-search">
         Search by address, transaction hash, block number or token
       </label>

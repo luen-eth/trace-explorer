@@ -2,17 +2,19 @@
 
 The demo at <http://localhost:3000> is this run. It uses a public RPC
 (`https://ethereum-rpc.publicnode.com`, Geth v1.17.9) and stops at block
-100 000:
+100 000. First configure the private database environment as described in the
+[quick start](../README.md#quick-start), preserving existing database credentials:
 
 ```bash
-docker compose -f docker-compose.mainnet.yml up --build -d
+START_BLOCK=99000 END_BLOCK=100000 \
+  docker compose -f docker-compose.mainnet.yml up --build -d
 ```
 
 Because a backfill from genesis to 100 000 is a multi-hour job at public-RPC
 rate limits (≈100 000 block requests and several hundred thousand receipt
 requests), the demo indexes a 1 001-block window that *ends* at 100 000 and
 labels the historical gap. The full run is the same command with
-`START_BLOCK=0` and `END_BLOCK` unset.
+`START_BLOCK=0` and an explicitly empty `END_BLOCK=`.
 
 ## Result
 
@@ -69,10 +71,95 @@ The trace enrichment is therefore off and recorded as unsupported, not as
 
 ## Full history run
 
+For a **new** full-history run, first validate an owner-supplied archive RPC
+with a bounded old-block probe. Keep its credential in the process environment,
+never in a report or repository:
+
 ```bash
-START_BLOCK=0 END_BLOCK= docker compose -f docker-compose.mainnet.yml up -d
+python3 scripts/archive_check.py probe --require-traces \
+  --output .runtime/archive-readiness.json
+```
+
+This reads `MAINNET_RPC_URL`, verifies mainnet chain ID and genesis, historical
+block/receipt/log agreement, historical state access and (when required)
+execution tracing. One successful old-block probe does not prove every
+historical block is available.
+
+An explicit empty `END_BLOCK` now means no upper bound. Leaving it unset keeps
+the bounded demo default of 100,000. The previous Compose `:-100000` expression
+overrode an explicit empty value, contrary to the documented full-history
+command. The live profile also no longer inherits the demo cap.
+
+Use a **new** Compose project/database for genesis indexing. A database already
+started at 99,000 retains that starting range and checkpoint; changing only an
+environment variable does not fill its earlier gap. Preserve that database.
+With prebuilt images already available:
+
+```bash
+ARCHIVE_PROJECT="trace-archive-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+START_BLOCK=0 END_BLOCK= PROBE_CAPABILITIES=true \
+  docker compose -f docker-compose.mainnet.yml -p "$ARCHIVE_PROJECT" \
+  up --no-build --pull never -d
 ```
 
 The run is resumable: the checkpoint is durable, and a restart continues from
 the last committed block. An archive RPC with a token is required for old
 receipts and logs; the explorer records the fallback it used.
+
+### Exact coverage snapshot
+
+Read the actual `instance_id` from this run's `/api/v1/status`. With its
+`DATABASE_URL` in the environment and an installed `psql` client:
+
+```bash
+python3 scripts/archive_check.py coverage --instance-id 1 \
+  --from-block 0 --to-block 100000 --output .runtime/archive-coverage.json
+```
+
+Replace the example instance and target with the run's real values. The query
+uses a read-only repeatable-read PostgreSQL transaction. It reports exact
+canonical covered intervals, gaps and duplicate canonical heights, together
+with chain identity and observation time. Other instances and orphan blocks
+cannot fill gaps. It uses ordered windows rather than generating millions of
+missing heights; a 60-second statement timeout bounds the database work.
+Any gap or duplicate makes the command fail. Set the final target to the
+recorded mainnet head before claiming complete history.
+
+### Bounded restart audit
+
+For a disposable bounded test, place `scripts/rpc_audit_proxy.py` between the
+indexer and RPC **before the initial run**, and keep that proxy URL unchanged
+across restart. A different RPC URL creates a different explorer instance.
+The relay is read-only and binds to loopback by default; use the same network
+namespace as your prebuilt indexer, or run it inside the isolated Compose
+network with an explicitly chosen listen address and no public port.
+
+```bash
+python3 scripts/rpc_audit_proxy.py --journal .runtime/archive-rpc.jsonl
+```
+
+The upstream is read from `RPC_PROXY_UPSTREAM`. The journal records methods,
+block heights and success flags, not URLs, credentials or block/transaction
+bodies. It refuses to overwrite an existing journal.
+
+Stop only the isolated test indexer, keeping the API, database and relay
+running; capture its durable checkpoint and journal offset:
+
+```bash
+python3 scripts/archive_check.py snapshot --audit-file .runtime/archive-rpc.jsonl \
+  --output .runtime/archive-before.json
+```
+
+Restart that same indexer with the same database/RPC URL, allow a few blocks to
+commit, then stop it again and verify (`API_URL` selects the test API):
+
+```bash
+python3 scripts/archive_check.py resume --before .runtime/archive-before.json \
+  --audit-file .runtime/archive-rpc.jsonl --output .runtime/archive-resume.json
+```
+
+The check requires an unchanged instance, checkpoint progress, an intact audit
+prefix, and block-body requests beginning at checkpoint + 1 with none at or
+below the committed checkpoint. Header-only canonicality checks remain valid.
+This bounded test does not complete the full mainnet run. Roadmap item 12 remains
+open until the actual archive run and its final coverage report are available.

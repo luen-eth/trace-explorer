@@ -14,7 +14,7 @@ x-rust: &rust
   image: evm-explorer/rust:${IMAGE_TAG:-test}
   environment:
     RUST_LOG: ${RUST_LOG:-info}
-    DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+    DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     RPC_HTTP_URL: http://ganache:7545
     CHAIN_LABEL: test-ganache
     START_BLOCK: "0"
@@ -35,7 +35,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: explorer
-      POSTGRES_PASSWORD: explorer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local environment}
       POSTGRES_DB: explorer
     volumes:
       - pgdata-test:/var/lib/postgresql/data
@@ -101,7 +101,7 @@ services:
     command: ["/usr/local/bin/explorer-api"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: http://ganache:7545
       API_BIND: 0.0.0.0
       API_PORT: 8080
@@ -127,7 +127,7 @@ services:
     command: ["/usr/local/bin/explorer-indexer"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
       RPC_HTTP_URL: http://ganache:7545
       CHAIN_LABEL: test-ganache
       START_BLOCK: "0"
@@ -157,6 +157,8 @@ services:
     image: evm-explorer/web:${IMAGE_TAG:-test}
     environment:
       BACKEND_URL: http://backend:8080
+      EXPLORER_CHAINS: "${EXPLORER_CHAINS:-}"
+      BEACON_API_URL: "${BEACON_API_URL:-}"
       NEXT_TELEMETRY_DISABLED: "1"
       PORT: "3000"
       HOSTNAME: 0.0.0.0
@@ -181,7 +183,7 @@ services:
       FIXTURE_RPC_URL: http://ganache:7545
       RPC_HTTP_URL: http://ganache:7545
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     volumes:
       - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
     depends_on:
@@ -197,7 +199,7 @@ services:
     command: ["--verifications", "/verifications", "--manifest", "/manifest/fixtures.json"]
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      DATABASE_URL: postgres://explorer:explorer@postgres:5432/explorer
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in your local environment}
     volumes:
       - ${FIXTURE_OUTPUT_DIR:-./.runtime}:/manifest
       - ./verifications:/verifications:ro

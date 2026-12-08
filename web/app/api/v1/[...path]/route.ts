@@ -1,4 +1,5 @@
-import { backendOrigin } from "@/lib/api";
+import { backendOrigin, getBlock, getStatusCached } from "@/lib/api";
+import { requestChain } from "@/lib/chain-server";
 
 /**
  * Streaming BFF proxy. The browser only ever calls this Next.js route; the
@@ -27,9 +28,21 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return Response.json({ error: { code: "bad_request", message: "Missing API path." } }, { status: 400 });
   }
 
-  const target = new URL(`${backendOrigin()}/api/v1/${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
+  const chain = await requestChain();
+  if (chain.beacon && path.length === 2 && path[0] === "blocks") {
+    const result = await getBlock(path[1]!);
+    return result.ok
+      ? Response.json(result.data, { headers: { "cache-control": "no-store" } })
+      : Response.json({ error: result.error }, { status: result.error.status ?? 502 });
+  }
+  if (chain.chainId !== undefined || chain.genesisHash !== undefined) {
+    const identity = await getStatusCached();
+    if (!identity.ok) return Response.json({ error: identity.error }, { status: 502 });
+  }
+
+  const target = new URL(`${await backendOrigin()}/api/v1/${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   incoming.searchParams.forEach((value, key) => {
-    target.searchParams.append(key, value);
+    if (key !== "chain") target.searchParams.append(key, value);
   });
 
   const wantsStream = (request.headers.get("accept") ?? "").includes("text/event-stream");

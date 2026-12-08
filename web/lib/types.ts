@@ -5,6 +5,8 @@
 // printing "undefined". Integers that can exceed 2^53 are decimal strings and
 // are never converted with Number().
 
+import type { BeaconObservation } from "./beacon";
+
 export type Nullable<T> = T | null;
 
 /** Status of an optional node capability, as probed by the indexer. */
@@ -187,6 +189,7 @@ export interface BlockDetail extends BlockSummary {
     failed?: Nullable<number>;
   };
   finality?: Nullable<{ status?: Nullable<string>; reason?: Nullable<string> }>;
+  beacon?: BeaconObservation;
   miner_label?: Nullable<string>;
   gas_used_pct?: Nullable<string>;
   gas_target_pct?: Nullable<string>;

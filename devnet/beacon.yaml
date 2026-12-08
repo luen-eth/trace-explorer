@@ -1,0 +1,22 @@
+# Used with ethereum-package 6.1.0. Application images are supplied separately.
+participants:
+  - el_type: geth
+    el_image: ethereum/client-go:v1.17.11
+    cl_type: lighthouse
+    cl_image: sigp/lighthouse:v8.3.3
+    vc_type: lighthouse
+    vc_image: sigp/lighthouse:v8.3.3
+    count: 2
+network_params:
+  network_id: "3151908"
+  seconds_per_slot: 4
+  slot_duration_ms: 4000
+  num_validator_keys_per_node: 64
+  genesis_delay: 30
+  electra_fork_epoch: 0
+  fulu_fork_epoch: 0
+  # The observer currently supports execution_payload blocks through Fulu.
+  gloas_fork_epoch: 18446744073709551615
+additional_services: []
+wait_for_finalization: true
+global_log_level: warn

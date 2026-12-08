@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 /**
  * Previous/Next navigation for keyset-paginated lists. Both directions are

@@ -12,7 +12,7 @@ import { getStatus } from "@/lib/api";
 import { MISSING, formatInt, formatPercent, formatTimestamp, percentageOf } from "@/lib/format";
 import { blockPath } from "@/lib/routes";
 import type { StatusResponse } from "@/lib/types";
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 export const dynamic = "force-dynamic";
 

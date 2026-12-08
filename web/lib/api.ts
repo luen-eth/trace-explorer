@@ -1,6 +1,9 @@
 import "server-only";
 
 import { cache } from "react";
+import { requestChain } from "./chain-server";
+import { matchesIdentity } from "./chains";
+import { blockBeacon } from "./beacon-server";
 
 import type {
   AddressNftHolding,
@@ -42,7 +45,6 @@ import type {
  * keep rendering when the backend is down or still starting.
  */
 
-const DEFAULT_BACKEND_URL = "http://backend:8080";
 const REQUEST_TIMEOUT_MS = 8_000;
 
 /** Re-exported from lib/types.ts so client components can import the shape. */
@@ -54,17 +56,15 @@ export interface CursorParams {
 }
 
 /** Backend origin, trimmed. Only exported for the server-side SSE proxy route. */
-export function backendOrigin(): string {
-  const configured = process.env.BACKEND_URL?.trim();
-  const base = configured && configured.length > 0 ? configured : DEFAULT_BACKEND_URL;
-  return base.replace(/\/+$/, "");
+export async function backendOrigin(): Promise<string> {
+  return (await requestChain()).backend;
 }
 
 type Query = Record<string, string | number | null | undefined>;
 
-function buildUrl(path: string, query?: Query): string {
+async function buildUrl(path: string, query?: Query): Promise<string> {
   const suffix = path.startsWith("/") ? path : `/${path}`;
-  const url = new URL(`${backendOrigin()}/api/v1${suffix}`);
+  const url = new URL(`${await backendOrigin()}/api/v1${suffix}`);
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null || value === "") continue;
@@ -103,26 +103,28 @@ const STATUS_FALLBACK: Record<ApiErrorKind, string> = {
 };
 
 async function request<T>(path: string, query?: Query): Promise<ApiResult<T>> {
-  const url = buildUrl(path, query);
-
   let response: Response;
   try {
+    const chain = await requestChain();
+    if (path !== "/status" && (chain.chainId !== undefined || chain.genesisHash !== undefined)) {
+      const checked = await getStatusCached();
+      if (!checked.ok) return checked;
+    }
+    const url = await buildUrl(path, query);
     response = await fetch(url, {
       cache: "no-store",
       next: { revalidate: 0 },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { accept: "application/json" },
     });
-  } catch (cause) {
-    const reason = cause instanceof Error ? cause.message : "";
-    const extra = reason && reason !== "fetch failed" ? ` (${reason})` : "";
+  } catch {
     return {
       ok: false,
       error: {
         kind: "unavailable",
         status: null,
         code: "network_error",
-        message: `The explorer backend did not respond${extra}. Check that the indexer is running.`,
+        message: "The selected explorer backend did not respond. Check that its indexer is running.",
       },
     };
   }
@@ -165,8 +167,13 @@ async function request<T>(path: string, query?: Query): Promise<ApiResult<T>> {
 
 /* ------------------------------------------------------------------ status */
 
-export function getStatus(): Promise<ApiResult<StatusResponse>> {
-  return request<StatusResponse>("/status");
+export async function getStatus(): Promise<ApiResult<StatusResponse>> {
+  const result = await request<StatusResponse>("/status");
+  if (result.ok && !matchesIdentity(await requestChain(), result.data)) {
+    return { ok: false, error: { kind: "invalid_response", status: null,
+      code: "chain_mismatch", message: "The backend identity does not match the selected network." } };
+  }
+  return result;
 }
 
 /** Request-scoped dedupe: several sections may need the same status snapshot. */
@@ -181,8 +188,18 @@ export function getBlocks(params: CursorParams = {}): Promise<ApiResult<ListEnve
   });
 }
 
-export function getBlock(numberOrHash: string): Promise<ApiResult<BlockDetailResponse>> {
-  return request<BlockDetailResponse>(`/blocks/${encodeURIComponent(numberOrHash)}`);
+export async function getBlock(numberOrHash: string): Promise<ApiResult<BlockDetailResponse>> {
+  const result = await request<BlockDetailResponse>(`/blocks/${encodeURIComponent(numberOrHash)}`);
+  if (result.ok && result.data.block) {
+    const beacon = await blockBeacon(result.data.block);
+    result.data.block.beacon = beacon;
+    result.data.block.finality = {
+      status: beacon.state === "observed" && beacon.finalized !== null
+        ? (beacon.finalized ? "finalized" : "not_finalized") : "not_available",
+      reason: beacon.reason ?? "Observed from the matching canonical beacon block.",
+    };
+  }
+  return result;
 }
 
 /* ------------------------------------------------------------ transactions */

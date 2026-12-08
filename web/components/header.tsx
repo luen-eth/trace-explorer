@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 
 import { NavLinks } from "./nav-links";
 import { SearchForm } from "./search-form";

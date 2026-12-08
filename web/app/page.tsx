@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/chain-link";
 import { Suspense } from "react";
 
 import { LatestBlocksSection, LatestTransactionsSection } from "@/components/dashboard/latest";

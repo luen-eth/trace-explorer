@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import Link from "@/components/chain-link";
 
 import { AddressLink } from "@/components/address-link";
 import { CopyButton } from "@/components/copy-button";
@@ -192,9 +193,9 @@ async function TokenDetailView({ address }: { address: string }) {
             >
               source: {holders[0]?.source ?? "derived from indexed transfers"}
             </span>
-            <a className="export-link" href={tokenExportPath(address, "holders")} download>
+            <Link className="export-link" href={tokenExportPath(address, "holders")} download>
               Export CSV
-            </a>
+            </Link>
           </span>
         </header>
         {holders.length === 0 ? (
@@ -312,9 +313,9 @@ async function TokenTransfersSection({
     <section className="panel" aria-label="Token transfers">
       <header className="panel-head">
         <h2 className="panel-title">Transfers</h2>
-        <a className="export-link" href={tokenExportPath(address, "transfers")} download>
+        <Link className="export-link" href={tokenExportPath(address, "transfers")} download>
           Export CSV
-        </a>
+        </Link>
       </header>
       {items.length === 0 ? (
         <p className="panel-note">No transfers were indexed for this token.</p>

@@ -14,7 +14,7 @@ as unsupported with the node's own reason instead of being guessed.
 ## Quick start
 
 ```bash
-cp .env.example .env       # optional, the defaults work
+python3 scripts/configure_local.py  # once, for a new database
 docker compose up --build -d
 ```
 
@@ -26,12 +26,22 @@ The stack is `postgres`, `migrate`, `ganache`, `backend`, `indexer` and
 frontend waits for a healthy backend, and every published port is bound to
 `127.0.0.1`.
 
-Nothing but Docker is needed on the host: no Rust, no Node.js, no PostgreSQL.
+The setup helper requires Python 3.10+ and creates a private, ignored `.env`
+with a fresh database password and matching `DATABASE_URL`. It refuses to
+overwrite an existing file. For an existing database, keep its current
+password and add the matching `DATABASE_URL` to the local configuration;
+changing an environment value does not rotate a stored database password.
+Do not rerun new-database setup against an existing volume.
+
+The runtime requires Docker; Rust, Node.js and PostgreSQL need not be installed
+on the host. For checks against existing images without an application build,
+see [Local verification](docs/local-verification.md).
 
 ### Ethereum mainnet demo
 
 ```bash
-docker compose -f docker-compose.mainnet.yml up --build -d
+START_BLOCK=99000 END_BLOCK=100000 \
+  docker compose -f docker-compose.mainnet.yml up --build -d
 # frontend http://localhost:3000 · API http://localhost:8082
 ```
 
@@ -197,6 +207,9 @@ docs               architecture, coverage, acceptance, performance, limitations
 * [Roadmap](docs/roadmap.md) — what is left, in priority order
 * [Mainnet run](docs/mainnet.md)
 * [Local post-merge devnet](docs/pos.md)
+* [Local verification without builds](docs/local-verification.md)
+* [Beacon-backed development network](docs/beacon.md)
+* [Multiple networks](docs/multiple-chains.md)
 * [HTTP/JSON contract](docs/api.md)
 
 ## License
