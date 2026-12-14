@@ -25,6 +25,7 @@ export function TabNav({
           <li key={tab.href}>
             <Link
               href={tab.href}
+              prefetch={false}
               className={tab.active ? "tab tab-active" : "tab"}
               aria-current={tab.active ? "page" : undefined}
             >

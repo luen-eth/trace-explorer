@@ -59,7 +59,7 @@ export default async function LogsPage({
     <>
       <PageHeading
         title="Event logs"
-        subtitle="Search indexed logs by contract address, up to four topics and a block range. Every filter is part of the URL."
+        subtitle="Filter events by contract address, topics and block range."
         testId="page-title"
       />
 

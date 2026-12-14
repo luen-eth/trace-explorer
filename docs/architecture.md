@@ -52,9 +52,10 @@ browser
   creation attempts, user operations) carries `block_hash` and `canonical`.
   Orphaning a block flips every one of those rows in one transaction; nothing is
   deleted, so history is preserved.
-* The indexer checks `parent_hash` continuity on every inserted block and runs a
-  full ancestor walk (bounded by `REORG_DEPTH`, default 64) before extending the
-  chain. On a reorg it orphans the old branch and moves the checkpoint to the
+* At startup and during polling the indexer compares the checkpoint with
+  the node. Matching hashes skip rollback. A mismatch starts an ancestor
+  walk bounded by `REORG_DEPTH` (default 64). Inconclusive RPC reads leave
+  the branch intact. Each inserted block must link to its parent. On a reorg it orphans the old branch and moves the checkpoint to the
   common ancestor in one transaction (`rollback_above`); if that fails, neither
   the branch nor the checkpoint moved, and the loop skips the ingest pass and
   retries through its shutdown-aware poll. If no common ancestor is found within
@@ -91,8 +92,9 @@ browser
   waits instead of racing the deletes, and it reports the rows it actually
   deleted. Orphans with no `orphaned_at` (rows orphaned before migration 0004)
   have an unknown age and are never deleted automatically.
-* Enrichment workers re-check that the source block is still canonical inside the
-  write transaction. A trace that arrives after a reorg is dropped, never
+* Enrichment workers finish RPC work before the write transaction and lock
+  the source block with `FOR SHARE` while checking that it is canonical.
+  Rollbacks take a conflicting lock before updating the derived rows. A trace that arrives after a reorg is dropped, never
   attached to the orphaned branch.
 
 ## Idempotency
@@ -111,7 +113,11 @@ A landed block is not a complete block. `index_jobs` is a durable queue
 (`pending` → `running` → `done`, or `failed` after `max_attempts`), claimed with
 `FOR UPDATE SKIP LOCKED`. `enrichment_coverage` reports, per kind, the block
 through which enrichment is complete, plus pending and failed counts. The API and
-the UI read these numbers instead of claiming completeness.
+the UI read these numbers. Workers claim jobs with a single UPDATE.
+Migration 0005 indexes pending and unfinished jobs. The statistics worker
+groups updates on a 500 ms timer and retries failed refreshes. Coverage can
+briefly lag the queue. A transaction with no frames has a separate trace
+state, so the UI can distinguish a pending job from an unsupported node.
 
 ## Numbers
 

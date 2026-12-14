@@ -408,12 +408,20 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
                     Ok(v) => v,
                     Err(e) => json!({"status": "failed", "reason": format!("{e:#}")}),
                 }
+            } else if verified {
+                json!({
+                    "status": "not_attempted",
+                    "reason": "the matching EntryPoint could not be registered in the explorer database"
+                })
             } else {
                 json!({
                     "status": "not_attempted",
                     "reason": "the deployed bytecode did not match the official v0.7.0 artifact, so no version is registered and no UserOperation is claimed"
                 })
             };
+            if user_op["status"] != "executed" {
+                tracing::warn!(result = %user_op, "ERC-4337 fixture did not execute");
+            }
             out.insert(
                 "erc4337".into(),
                 json!({
@@ -440,6 +448,7 @@ pub async fn run_all(node: &Node, accounts: &[Address], mode: &str) -> Result<Va
             );
         }
         Err(e) => {
+            tracing::warn!(error = %e, "ERC-4337 EntryPoint deployment failed");
             skipped.push(json!({
                 "feature": "erc4337_entry_point_deploy",
                 "reason": format!("the official EntryPoint v0.7.0 artifact did not deploy on this node: {e}"),
@@ -531,6 +540,13 @@ async fn submit_signed_user_op(
         sign_user_op_hash, PackedUserOp, ANVIL_DEV_KEY_0,
     };
 
+    // FixtureAccount sets owner = msg.sender. Reject incompatible test
+    // wallets before deploying or prefunding an account we cannot use.
+    let signer = key_address(&ANVIL_DEV_KEY_0)?;
+    if signer != user {
+        bail!("fixture account 0 must match the public Anvil test signer {signer}, got {user}");
+    }
+
     // 1. The account contract, owned by the signing key's address.
     let account_artifact = load_artifact("FixtureAccount")?;
     let (account_deploy_tx, account) = deploy(
@@ -542,6 +558,11 @@ async fn submit_signed_user_op(
         DEPLOY_GAS,
     )
     .await?;
+
+    contracts.insert(
+        "erc4337_account".into(),
+        json!({"address": abi::addr_json(account), "tx": account_deploy_tx}),
+    );
 
     // 2. Prefund the account's EntryPoint deposit so missingAccountFunds is 0.
     let deposit = U256::from(10_000_000_000_000_000u128); // 0.01 ETH
@@ -620,14 +641,8 @@ async fn submit_signed_user_op(
         .ok_or_else(|| anyhow::anyhow!("getUserOpHash returned no bytes32"))?;
 
     // 6. Sign with the dev key, pinned to the account the fixture controls.
-    let signer = key_address(&ANVIL_DEV_KEY_0)?;
-    if signer != user {
-        bail!(
-            "ANVIL_DEV_KEY_0 controls {signer}, but the fixture user is {user}"
-        );
-    }
     let signature = sign_user_op_hash(&ANVIL_DEV_KEY_0, &user_op_hash, user)?;
-    let signed_op = PackedUserOp { signature, ..op.clone() };
+    let signed_op = PackedUserOp { signature, ..op };
 
     // 7. Bundle it: the bundler account submits handleOps and receives fees.
     let bundle_data = handle_ops_calldata(&[signed_op], bundler);
@@ -635,13 +650,10 @@ async fn submit_signed_user_op(
         .send(bundler, Some(entry_point), bundle_data, U256::ZERO, Some(5_000_000))
         .await?;
     let receipt = node.receipt(&bundle_tx).await?;
-    let status = status_of(&receipt);
-    contracts.insert(
-        "erc4337_account".into(),
-        json!({"address": abi::addr_json(account), "tx": account_deploy_tx}),
-    );
+    let status = operation_status(&receipt, entry_point, account, user_op_hash)
+        .with_context(|| format!("validating handleOps receipt {bundle_tx}"))?;
     Ok(json!({
-        "status": if status == Some(1) { "executed" } else { "reverted" },
+        "status": status,
         "account": abi::addr_json(account),
         "account_deploy_tx": account_deploy_tx,
         "deposit_tx": deposit_tx,
@@ -654,6 +666,38 @@ async fn submit_signed_user_op(
         "signer": abi::addr_json(signer),
         "note": "signed with the publicly documented Anvil dev key #0; the hash was computed by the EntryPoint itself"
     }))
+}
+
+/// handleOps can succeed while an operation inside it fails. Require the
+/// verified EntryPoint's event for this exact account and operation hash.
+fn operation_status(
+    receipt: &Value,
+    entry_point: Address,
+    account: Address,
+    hash: B256,
+) -> Result<&'static str> {
+    use explorer_core::decode::{decode_log, TokenHints};
+    use explorer_core::types::ReceiptData;
+
+    let receipt = ReceiptData::parse(receipt)?;
+    match receipt.status {
+        Some(0) => return Ok("reverted"),
+        Some(1) => {}
+        _ => bail!("missing or invalid handleOps receipt status"),
+    }
+    let mut hints = TokenHints::default();
+    hints.entry_points.insert(entry_point, "0.7.0".into());
+    for log in &receipt.logs {
+        if log.address != entry_point || log.removed {
+            continue;
+        }
+        for op in decode_log(log, &hints).user_ops {
+            if op.sender == Some(account) && op.user_op_hash == hash {
+                return Ok(if op.success { "executed" } else { "reverted" });
+            }
+        }
+    }
+    bail!("no matching UserOperationEvent in the handleOps receipt")
 }
 
 pub async fn stress(node: &Node, accounts: &[Address]) -> Result<Value> {
@@ -790,4 +834,38 @@ fn hash_json(h: Option<B256>) -> Value {
 #[allow(dead_code)]
 fn receipt_hash(r: &Value) -> Value {
     hash_json(hash_of(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use explorer_core::decode::TOPIC_USER_OPERATION;
+
+    #[test]
+    fn signed_operation_requires_its_own_success_event() {
+        let entry_point = Address::from([1; 20]);
+        let sender = Address::from([2; 20]);
+        let hash = B256::from([3; 32]);
+        let mut receipt = json!({
+            "status": "0x1",
+            "logs": [{
+                "address": hex_addr(entry_point),
+                "transactionHash": hash_json(Some(B256::from([4; 32]))),
+                "blockHash": hash_json(Some(B256::from([5; 32]))),
+                "topics": [
+                    hash_json(Some(*TOPIC_USER_OPERATION)), hash_json(Some(hash)),
+                    hash_json(Some(sender.into_word())), hash_json(Some(B256::ZERO))
+                ],
+                "data": format!("0x{:064x}{:064x}{:064x}{:064x}", 0, 1, 1000, 900)
+            }]
+        });
+        assert_eq!(operation_status(&receipt, entry_point, sender, hash).unwrap(), "executed");
+        assert!(operation_status(&receipt, Address::ZERO, sender, hash).is_err());
+        assert!(operation_status(&receipt, entry_point, Address::ZERO, hash).is_err());
+        assert!(operation_status(&receipt, entry_point, sender, B256::ZERO).is_err());
+        receipt["logs"][0]["data"] = json!(format!("0x{}", "00".repeat(128)));
+        assert_eq!(operation_status(&receipt, entry_point, sender, hash).unwrap(), "reverted");
+        receipt["logs"] = json!([]);
+        assert!(operation_status(&receipt, entry_point, sender, hash).is_err());
+    }
 }

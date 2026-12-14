@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { Icon } from "./icon";
+
 type CopyState = "idle" | "copied" | "failed";
 
 /**
@@ -47,7 +49,7 @@ export function CopyButton({
       data-state={state}
     >
       <span aria-hidden="true" className="copy-glyph">
-        {state === "copied" ? "✓" : state === "failed" ? "!" : "⧉"}
+        {state === "failed" ? "!" : <Icon name={state === "copied" ? "check" : "copy"} size={15} />}
       </span>
       <span className="visually-hidden" role="status" aria-live="polite">
         {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : ""}

@@ -75,5 +75,13 @@ jobs:
       - name: Validate the PoS compose file
         run: docker compose -f docker-compose.pos.yml config --quiet
 
+      - name: Validate mainnet profiles and history range
+        run: |
+          docker compose -f docker-compose.mainnet-live.yml config --quiet
+          docker compose -f docker-compose.mainnet.yml config --format json |
+            jq -e 'all((.services.backend, .services.indexer); .environment.END_BLOCK == "100000")'
+          START_BLOCK=0 END_BLOCK= docker compose -f docker-compose.mainnet.yml config --format json |
+            jq -e 'all((.services.backend, .services.indexer); .environment.START_BLOCK == "0" and .environment.END_BLOCK == "")'
+
       - name: Performance gate unit tests
         run: python3 -m unittest discover -s scripts -p "test_*.py" -v

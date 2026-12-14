@@ -42,18 +42,17 @@ struct LogContext {
 /// entry without a hash — which the node never sends — degrades to null
 /// rather than inventing one.
 fn slim_block_raw(raw: &Value) -> Value {
-    let Some(txs) = raw.get("transactions").and_then(|t| t.as_array()) else {
-        return raw.clone();
-    };
-    let mut slim = raw.clone();
-    if let Some(obj) = slim.as_object_mut() {
-        let hashes: Vec<Value> = txs
-            .iter()
-            .map(|tx| tx.get("hash").cloned().unwrap_or(Value::Null))
-            .collect();
-        obj.insert("transactions".to_string(), Value::Array(hashes));
-    }
-    slim
+    let Some(obj) = raw.as_object() else { return raw.clone() };
+    // Avoid cloning the largest field just to discard its transaction bodies.
+    Value::Object(obj.iter().map(|(key, value)| {
+        let v = match (key.as_str(), value.as_array()) {
+            ("transactions", Some(items)) => Value::Array(items.iter().map(|tx| {
+                if tx.is_string() { tx.clone() } else { tx.get("hash").cloned().unwrap_or(Value::Null) }
+            }).collect()),
+            _ => value.clone(),
+        };
+        (key.clone(), v)
+    }).collect())
 }
 
 /// Ingest one block atomically. The raw payloads are stored as the node sent
@@ -189,28 +188,14 @@ pub async fn ingest_block(
         .collect();
     load_hints(&mut tx, instance_id, &log_addresses, &mut hints).await?;
 
-    let pre_byzantium_status: Option<u16> = if bundle.receipts.iter().any(|r| r.status.is_some()) {
-        None
-    } else {
-        match (bundle.receipts.last(), b.state_root) {
-            (Some(last), Some(state_root)) if last.root == Some(state_root) => Some(1),
-            _ => None,
-        }
-    };
-
     for t in &bundle.txs {
         let receipt = receipts_by_hash.get(&t.hash).copied();
-        // Before Byzantium receipts carry post-state roots and no status. The
-        // last receipt's root equals the block's state root when the whole
-        // block succeeded; then every transaction in it succeeded. If it does
-        // not match, the failing transaction cannot be identified from the
-        // receipts alone, so the status stays unknown instead of invented.
-        let status = receipt.and_then(|r| r.status).or(pre_byzantium_status);
+        // A post-state root proves neither success nor failure of a transaction.
+        let status = receipt.and_then(|r| r.status);
         let gas_used = receipt.and_then(|r| r.gas_used);
         let effective = receipt
             .and_then(|r| r.effective_gas_price)
-            .or(t.gas_price)
-            .or(t.max_fee_per_gas);
+            .or(t.gas_price); // A fee cap alone is not a price paid.
         let fee = match (gas_used, effective) {
             (Some(g), Some(p)) => Some(g.saturating_mul(p)),
             _ => None,
@@ -293,7 +278,7 @@ pub async fn ingest_block(
         .bind(receipt.and_then(|r| r.logs_bloom.clone()))
         .bind(receipt.and_then(|r| r.blob_gas_used).map(u256_to_dec))
         .bind(receipt.and_then(|r| r.blob_gas_price).map(u256_to_dec))
-        .bind(receipt.map(|r| &r.raw).cloned().unwrap_or(Value::Null))
+        .bind(receipt.map(|r| &r.raw).unwrap_or(&Value::Null))
         .execute(&mut *tx)
         .await?;
 
@@ -871,6 +856,22 @@ async fn orphan_block_in(
     Ok(Some(number))
 }
 
+/// Take the same block locks as the workers before changing derived rows.
+/// A worker already committing finishes first. A later worker observes the
+/// updated canonical flag. Count in SQL to keep the result size constant.
+async fn lock_branch(conn: &mut PgConnection, instance_id: i64, above: i64) -> Result<()> {
+    sqlx::query(
+        "SELECT count(*) FROM (
+           SELECT 1 FROM blocks WHERE instance_id=$1 AND number>$2 AND canonical FOR UPDATE
+         ) AS branch",
+    )
+    .bind(instance_id)
+    .bind(above)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// The beyond-window fallback: no stored canonical block matches the node
 /// inside the reorg window, so where the chains part is not provable. Every
 /// canonical block becomes non-canonical, and only once that has succeeded is
@@ -884,6 +885,7 @@ async fn orphan_block_in(
 /// instance, has the same effect and the same atomicity.
 pub async fn restart_from_start_block(pool: &PgPool, instance_id: i64) -> Result<u64> {
     let mut tx = pool.begin().await?;
+    lock_branch(&mut tx, instance_id, -1).await?;
     // Derived rows first, while the blocks they hang from are still canonical:
     // the join reads one state for the whole table.
     for table in DERIVED_TABLES {
@@ -949,6 +951,7 @@ pub async fn rollback_above(pool: &PgPool, instance_id: i64, ancestor: u64) -> R
         anyhow::bail!("common ancestor {ancestor} is not a stored canonical block");
     };
 
+    lock_branch(&mut tx, instance_id, ancestor as i64).await?;
     for table in DERIVED_TABLES {
         sqlx::query(&format!(
             "UPDATE {table} t SET canonical = false

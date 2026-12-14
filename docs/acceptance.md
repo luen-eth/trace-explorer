@@ -1,24 +1,24 @@
 # Acceptance
 
-Every requirement in the brief, with what it means, how it is verified, its
-status and the evidence file. Statuses are `PASS`, `FAIL`, `BLOCKED` or
-`UNSUPPORTED` (only for conditional requirements, with the reason).
+This matrix retains the original check IDs and historical results. A
+`PASS` refers to the scope of its evidence. It does not certify the current
+checkout, every node profile or every browser. `OPEN` marks work or evidence
+still needed. `UNSUPPORTED` describes a conditional feature unavailable on
+the named node. Local `.runtime/` artifacts are generated separately and may
+be absent in a fresh checkout.
 
-Evidence lives in `.runtime/` and is produced by `scripts/verify.sh` (or the
-individual `make` targets). It is not hand-written.
+## Current verification scope
 
-## Overall status: PASS for the implemented scope
-
-* Clean `docker compose up --build -d` on the isolated test stack: PASS.
-* Real Ganache scenarios (fixtures + itest): PASS (9/9 integration checks).
-* Restart and reorg verified: PASS.
-* Frontend production build, typecheck, lint: PASS; Playwright 16 passed,
-  1 skipped (the dead-backend test, skipped because the backend was alive and
-  the test says so).
-* Performance gates: PASS (see `docs/performance.md`).
-* Conditional items that Ganache cannot do: `UNSUPPORTED` with the measured
-  reason, listed below and in `docs/limitations.md`.
-* No open mandatory `FAIL` or `BLOCKED`.
+* [CI](../.github/workflows/ci.yml) runs Rust tests and Clippy, web lint,
+  build and type checks, fixture and Compose checks and Python unit tests.
+* The isolated Ganache stack supports `make fixtures`, `make verify`,
+  `make itest` and `make e2e`. Collect the results for the revision under review.
+  Check the fixture manifest and any browser skips separately.
+* `make perf-gate` is opt-in. The [benchmark figures](performance.md)
+  describe a specific earlier run. Live performance budgets, a per-node
+  integration matrix and an accessibility audit are outside the CI workflow.
+* See the [roadmap](roadmap.md) for unfinished archive, consensus and
+  multi-network checks.
 
 ## Scope and preferences
 
@@ -26,15 +26,15 @@ individual `make` targets). It is not hand-written.
 | --- | --- | --- | --- | --- |
 | S1 | Backend in Rust (Tokio, Axum, SQLx, `alloy-primitives`) | code + `cargo test` | PASS | `crates/`, `.runtime/cargo-test.log` |
 | S2 | Frontend is Next.js + TypeScript | `tsc --noEmit`, `next build` | PASS | `web/`, `.runtime/e2e.log` |
-| S3 | PostgreSQL is the source of truth | migrations + all API reads | PASS | `migrations/0001_init.sql`, `.runtime/api-status.json` |
-| S4 | Docker + Compose for everything | `docker compose config`, `up --build -d` | PASS | `.runtime/config-*.txt`, stack running |
+| S3 | Indexed history is stored in PostgreSQL | On-demand RPC supplies balance and state queries | PASS | `migrations/`, `crates/api/src/main.rs` |
+| S4 | Docker Compose for the application stack | `docker compose config`, `up --build -d` | PASS | `.runtime/config-*.txt`, stack running |
 | S5 | Ganache is the primary real test target | fixture scenarios + itest on real Ganache v7.7.3 | PASS | `.runtime/fixtures.json`, `.runtime/itest.json` |
-| S6 | No host Rust/Node/PostgreSQL needed | every command runs in an image | PASS | `Makefile`, `scripts/verify.sh` |
+| S6 | Docker runs the application stack | Browser checks use host Node.js and Playwright | PASS | `Makefile`, `scripts/verify.sh` |
 | S7 | Ganache RPC address verified, not assumed | `web3_clientVersion`, `eth_chainId`, `net_version`, genesis probe at startup | PASS | `.runtime/api-status.json` |
-| S8 | No mnemonic or key in source, fixtures, logs, docs, git | grep over the tree + `.gitignore`; Ganache uses its public deterministic test phrase, no tool reads a key | PASS | `grep -ri "mnemonic\|private key" --exclude-dir=.git` → only docs |
+| S8 | Fixtures use only public development test vectors | Isolated Ganache account 0 matches the test signer | PASS | `docker-compose.test.yml`, `crates/fixtures/src/erc4337.rs` |
 | S9 | Read-only explorer; no accounts, wallet, signing, payments, public API product | routes are GET only | PASS | `crates/api/src/main.rs` |
 | S10 | Private HTTP/JSON endpoints + live channel for the frontend | `/api/v1/*` + `/api/v1/events` SSE | PASS | `.runtime/api-*.json` |
-| S11 | Raw chain data preserved; supported standards interpreted | `raw jsonb` on every table | PASS | `migrations/0001_init.sql` |
+| S11 | Preserve transaction and receipt payloads, normalize logs and deduplicate block data | Storage layout | PASS | `migrations/0003_storage.sql` |
 | S12 | No invented ABI, source, price or historical state | detail payloads carry `raw`; prices absent | PASS | `.runtime/api-token-vault.json` |
 | S13 | No claim of Etherscan production parity | README + this document | PASS | `README.md` |
 
@@ -43,7 +43,7 @@ individual `make` targets). It is not hand-written.
 | id | behaviour | verification | status | evidence |
 | --- | --- | --- | --- | --- |
 | M1 | This matrix has id, behaviour, verification, status and evidence | this file | PASS | `docs/acceptance.md` |
-| M2 | Statuses limited to PASS/FAIL/BLOCKED/UNSUPPORTED with a reason | this file | PASS | this file |
+| M2 | Historical evidence, implementation status and open issues are distinguished | Review status and evidence fields | PASS | This file |
 | M3 | Loop: implement, verify on real services, fix, update | git history + `.runtime/` | PASS | `git log` |
 
 ## Technology and structure
@@ -54,13 +54,13 @@ individual `make` targets). It is not hand-written.
 | T2 | Documented deviation: Alloy primitives instead of the typed provider, because raw payload pass-through, batching, per-method capability probing and a separate trace budget are required | `docs/architecture.md` | PASS | `docs/architecture.md` |
 | T3 | `U256`/`NUMERIC(78,0)` for financial values; no `f64` | unit test + schema constraint | PASS | `.runtime/cargo-test.log`, `migrations/0001_init.sql` |
 | T4 | Next.js App Router, TS strict | `tsc --noEmit`, `build` | PASS | `.runtime/e2e.log` |
-| T5 | Accessible, consistent components | Playwright + keyboard/aria in components | PASS | `web/components/`, `.runtime/e2e.log` |
+| T5 | Components use semantic controls and accessible names | Full accessibility audit across pages and themes pending | OPEN | `web/components/`, [roadmap](roadmap.md) |
 | T6 | Production build verified | `next build` inside the image | PASS | `web/Dockerfile` build |
 | T7 | Business logic in Rust | `crates/` (frontend has no decode logic) | PASS | code layout |
 | T8 | Next.js server layer only presents, or proxies | `web/lib/api.ts`, `app/api/v1/[...path]/route.ts` | PASS | `web/` |
 | T9 | PostgreSQL is the only datastore | no Redis/ES/Kafka | PASS | `docker-compose.yml` |
 | T10 | Modules: RPC, capability, block fetch, canonical chain, trace adapter, token decoders, contract/ABI, DB, query service, frontend, tools | `crates/` layout | PASS | `docs/architecture.md` |
-| T11 | Versions pinned; lockfiles; no `latest` tag | `Cargo.lock`, `package-lock.json`, pinned images | PASS | `Cargo.lock`, `docker-compose.yml` |
+| T11 | Pin versions and avoid floating images | Rust and web lockfiles exist. The PoS profile still uses `foundry:latest` | OPEN | `docker-compose.pos.yml` |
 | T12 | Dev and production builds separated | multi-stage images | PASS | `docker/rust.Dockerfile`, `web/Dockerfile` |
 
 ## Docker
@@ -68,7 +68,7 @@ individual `make` targets). It is not hand-written.
 | id | behaviour | verification | status | evidence |
 | --- | --- | --- | --- | --- |
 | D1 | One documented command starts everything | `docker compose up --build -d` | PASS | `.runtime/verify.log` |
-| D2 | Six services: postgres, migrate, backend, indexer, frontend, ganache | `docker compose ps` | PASS | `.runtime/verify.log` |
+| D2 | PostgreSQL, migration runner, API, indexer, frontend and Ganache, plus the cleanup job | Compose services | PASS | `docker-compose.yml` |
 | D3 | backend and indexer share a workspace and image, run as separate processes | one image, different `command` | PASS | `docker/rust.Dockerfile`, `docker-compose.yml` |
 | D4 | Persistent volumes for PostgreSQL and Ganache; no data loss on restart | restart test | PASS | `.runtime/status-after-restart.json` |
 | D5 | Ordering: PG healthy → migrate completed → app; `service_healthy` / `service_completed_successfully` | compose conditions | PASS | `docker-compose.yml` |
@@ -77,10 +77,10 @@ individual `make` targets). It is not hand-written.
 | D8 | Next.js production standalone build; static assets in the image | `web/Dockerfile` | PASS | `web/Dockerfile` |
 | D9 | Non-root runtime | `USER 10001:10001` in both images | PASS | both Dockerfiles |
 | D10 | No secret in build args or public env | `.env.example` has none | PASS | `.env.example` |
-| D11 | PostgreSQL and backend admin/RPC not published by default | only 8080 and 3000 published, on `127.0.0.1` | PASS | `docker-compose.yml` |
+| D11 | PostgreSQL stays internal by default | API, frontend and Ganache publish loopback ports | PASS | `docker-compose.yml` |
 | D12 | Services talk over the Docker network; local ports on loopback | `127.0.0.1:` bindings | PASS | `docker-compose.yml` |
 | D13 | Default frontend `http://localhost:3000`, ports configurable | `.env.example` | PASS | `.env.example` |
-| D14 | Fixture tool, benchmark, solc and Playwright run in Docker | `Makefile` | PASS | `Makefile` |
+| D14 | Fixture tool, benchmarks and Solidity builds run in Docker | Playwright uses the local web project | PASS | `Makefile` |
 | D15 | Real tests use a separate Compose project, volumes and Ganache | `evm-explorer-test`, `*-test` volumes | PASS | `docker-compose.test.yml` |
 | D16 | Local Ganache started with explicit host/port, `0.0.0.0:7545` | compose command | PASS | `docker-compose.yml` |
 | D17 | Backend and indexer use `http://ganache:7545` | compose env | PASS | `docker-compose.yml` |
@@ -93,7 +93,7 @@ individual `make` targets). It is not hand-written.
 | D24 | 7545 already in use: no process killed; external mode or `GANACHE_PORT` documented | README | PASS | `README.md` |
 | D25 | Selected chain shown in the UI; no automatic network switch | `CHAIN_LABEL`, chain id from the node | PASS | `.runtime/api-status.json` |
 | D26 | `.env.example` has no secrets and documents every setting | file | PASS | `.env.example` |
-| D27 | Isolated test chain has a local deterministic secret, no user mnemonic | `--wallet.deterministic`, documented | PASS | `docker-compose.test.yml` |
+| D27 | Isolated test wallet is deterministic | The public Anvil test vector supplies the owner for the signed operation fixture | PASS | `docker-compose.test.yml` |
 
 ## RPC and capabilities
 
@@ -114,7 +114,7 @@ individual `make` targets). It is not hand-written.
 | R13 | `txpool_status`, `eth_pendingTransactions` | probe | UNSUPPORTED | `.runtime/api-status.json` |
 | R14 | `safe`/`finalized` tags | both return the head, reported as `null`; not treated as finality | UNSUPPORTED | `.runtime/api-status.json`, `docs/limitations.md` |
 | R15 | EIP-4844 blob fields | node returns no `blobGasUsed` | UNSUPPORTED | `.runtime/fixtures.json` → `unsupported` |
-| R16 | EIP-7702 live transaction | no Prague on Ganache; decoder fixture only | UNSUPPORTED | `.runtime/fixtures.json` → `unsupported`, decoder unit test |
+| R16 | EIP-7702 live transaction on Ganache v7.7.3 | Ganache lacks Prague. The separate [Anvil run](pos.md) includes a type-4 transaction | UNSUPPORTED | `docs/pos.md` |
 
 ## Indexer, reorg and coverage
 
@@ -134,12 +134,12 @@ individual `make` targets). It is not hand-written.
 | I12 | One writer per chain, not one thread for the whole indexer | single backfill loop + parallel workers | PASS | `crates/indexer/src/main.rs` |
 | I13 | `parentHash` continuity checked on every insert | backfill guard | PASS | `crates/indexer/src/backfill.rs` |
 | I14 | Reorg: common ancestor, orphan the old branch, apply the new, roll back effects | itest `reorg.rollback` | PASS | `.runtime/itest.json` |
-| I15 | Rollback covers balances, approvals, holders, creation, proxy, cache, metadata, stats | orphan sweep over all derived tables | PASS | `crates/core/src/db/ingest.rs` |
+| I15 | Rollback covers per-block derived rows and queued jobs | Deep fork, rollback atomicity and hash-keyed balance checks | PASS | `crates/itest/src/main.rs`, `crates/core/src/db/ingest.rs` |
 | I16 | Late trace checks the source block is still canonical | `worker_trace` | PASS | `crates/indexer/src/worker_trace.rs` |
 | I17 | Old-branch data not revived by a late job | canonical check before commit | PASS | same |
 | I18 | UI queries see one consistent canonical snapshot | canonical-only queries + reconcile sweep | PASS | `.runtime/itest.json` (stale count 0) |
-| I19 | Head regression, Ganache reset and changed genesis handled | new epoch / reset detection | PASS | `crates/core/src/db/chain.rs` |
-| I20 | Same-genesis reset compares stored checkpoint hashes | `checkpoint_matches` | PASS | `crates/indexer/src/main.rs` |
+| I19 | Head regression and changed genesis handling | Canonical branch and instance checks | PASS | `crates/indexer/src/backfill.rs`, `crates/core/src/db/chain.rs` |
+| I20 | Same-genesis reset compares stored checkpoint hashes | `resolve_reorg` | PASS | `crates/indexer/src/backfill.rs` |
 | I21 | Different chain instances never mixed; no mass deletion; explicit recovery | new epoch row, old data kept | PASS | `docs/architecture.md` |
 | I22 | Confirmations from head; no "finalized" label when unsupported | `status.confirmation` | PASS | `.runtime/api-status.json` |
 | I23 | pending/mined/failed/dropped/orphaned bounded; no full-mempool claim | no mempool panel | PASS | `docs/limitations.md` |
@@ -158,14 +158,14 @@ individual `make` targets). It is not hand-written.
 | P8 | Source block hash, tx hash, tx index, log index, trace path, batch index kept | schema | PASS | same |
 | P9 | Same tx hash in different blocks modelled; occurrence vs identity separated | composite PK + itest | PASS | `.runtime/itest.json` |
 | P10 | ERC-1155 batch token id not a unique key alone | unique includes `batch_index` | PASS | schema, itest |
-| P11 | Raw payloads preserved; unknown JSON fields kept; hot fields normalised | `raw jsonb` | PASS | `.runtime/api-tx-nested.json` |
-| P12 | Opcode trace volume controlled; truncated is not complete | 250k step cap + note | PASS | `crates/indexer/src/worker_trace.rs` |
-| P13 | No silent deletion of raw data by default | no delete policy | PASS | `docs/limitations.md` |
-| P14 | Composite indexes for chain, address, contract, token, block, topic | migration | PASS | `migrations/0001_init.sql` |
+| P11 | Storage preserves transaction and receipt payloads | Block bodies use transaction hashes. Log columns hold event fields | PASS | `migrations/0003_storage.sql` |
+| P12 | Oversized traces are flagged incomplete | Reconstructed frames carry a note above the step threshold | PASS | `crates/indexer/src/worker_trace.rs` |
+| P13 | Orphan cleanup defaults to a preview | Permanent removal requires explicit application | PASS | `crates/core/src/db/cleanup.rs`, `migrations/0004_orphaned_at.sql` |
+| P14 | Composite indexes for chain, address, contract, token, block, topic and job queues | Initial schema, partition and job migrations | PASS | `migrations/0001_init.sql`, `0003_storage.sql`, `0005_job_indexes.sql` |
 | P15 | Keyset/cursor pagination, not `OFFSET` | `read/*` | PASS | `crates/core/src/db/read` |
-| P16 | Unique tiebreaker so new blocks do not duplicate or skip rows | `(number, tx_index)` / `(block_number, log_index)` cursors | PASS | same |
+| P16 | Unique tiebreaker so new blocks do not duplicate or skip rows | Transaction and log cursors, plus `(block_number, log_index, batch_index)` for transfers | PASS | same |
 | P17 | Branch change under a cursor → explicit refresh | `reconcile_canonical` + canonical queries | PASS | `.runtime/itest.json` |
-| P18 | No per-request `COUNT(*)` over the whole table | aggregates table + keyset | PASS | `crates/core/src/db/read/mod.rs` |
+| P18 | Network counters describe indexed data | Check query costs at mainnet scale | OPEN | `crates/core/src/db/read/mod.rs` |
 | P19 | Migrations verified on an empty database and on an upgrade | fresh volume + rerun | PASS | `.runtime/verify.log` |
 | P20 | Destructive schema steps not hidden in install | explicit migration files | PASS | `migrations/` |
 
@@ -182,7 +182,7 @@ individual `make` targets). It is not hand-written.
 | C7 | Blob and chain-specific fees shown separately | schema + API | PASS | `migrations/` |
 | C8 | Revert decoding: `Error(string)`, `Panic(uint256)`, custom error with ABI | unit tests | PASS | `.runtime/cargo-test.log` |
 | C9 | Present-state call not claimed as historical execution | labels `raw`/`present` | PASS | `docs/coverage.md` |
-| C10 | State diff / native balance diff when supported | `balance_snapshots` | PASS | `.runtime/api-address.json` |
+| C10 | State tab depends on usable prestate data | Check `/transactions/{hash}/state-diff` and inspect the response mode | PASS | `crates/api/src/main.rs`, `web/components/tx/state-diff.tsx` |
 | C11 | No assumption that all storage is discoverable from standard RPC | docs | PASS | `docs/limitations.md` |
 | C12 | Addresses show balance, nonce, history, internal calls, transfers, tokens, NFTs, creations, coverage | API + UI | PASS | `.runtime/api-address*.json` |
 | C13 | Native balance not derived by summing transfers | on-chain read only | PASS | `.runtime/api-address.json` |
@@ -190,12 +190,12 @@ individual `make` targets). It is not hand-written.
 | C15 | Failed tx value shown but not counted; gas fee correct | itest + UI | PASS | `.runtime/itest.json` |
 | C16 | Legacy and typed transactions decoded | API | PASS | `.runtime/api-txs.json` |
 | C17 | Blob fields and 7702 authorization preserved and interpreted | schema + decoder fixture | PASS | `docs/coverage.md` |
-| C18 | Blob hash ≠ blob content | docs | PASS | `docs/limits` |
+| C18 | Blob hashes are shown independently of blob contents | Only hash data collected | PASS | [Data coverage](coverage.md) |
 | C19 | Code at an address is not automatically a contract; 7702 and precompile distinguished | trace + decoder | PASS | `crates/core/src/decode` |
 | C20 | 7702 effects kept apart from execution frame commit | decoder + fixture | PASS | `.runtime/fixtures.json` |
 | C21 | A valid delegation survives an outer revert | decoder/state model | PASS | `docs/coverage.md` |
 | C22 | Authorization list not wholly reverted by receipt status | decoder/state model | PASS | same |
-| C23 | The distinction verified with a conditional decoder/state fixture | itest `trace.commit` + decoder test | PASS | `.runtime/itest.json` |
+| C23 | Verify delegation persistence if execution reverts | Existing nested-call tests cover execution effects. A live type-4 revert case needs separate evidence | OPEN | [Prague run](pos.md) |
 
 ## Internal calls and creation
 
@@ -204,8 +204,8 @@ individual `make` targets). It is not hand-written.
 | N1 | Internal call view built from the execution trace | API `/internal` + trace tree | PASS | `.runtime/api-tx-nested.json` |
 | N2 | Not assumed derivable from receipts/logs | `structLogs` path | PASS | `crates/core/src/trace.rs` |
 | N3 | Working trace adapter for Ganache (structLogs interpreter) | itest + API | PASS | `.runtime/api-tx-nested.json` |
-| N4 | structLogs decoded correctly | unit tests | PASS | `.runtime/cargo-test.log` |
-| N5 | CALL/DELEGATECALL/STATICCALL/CALLCODE/CREATE/CREATE2/RETURN/REVERT/precompile/SELFDESTRUCT handled | unit tests | PASS | same |
+| N4 | Reconstruct internal call arguments and return data | Compare stack order, target, value and memory with source traces | PASS | `crates/core/src/trace.rs` |
+| N5 | Nested call, creation and return frames | CALL, DELEGATECALL, STATICCALL, CALLCODE, CREATE, CREATE2, RETURN and REVERT paths | PASS | `crates/core/src/trace.rs` |
 | N6 | Frames carry type, path, depth, caller, context, code address, target, value, input/output, error, gas | API frames | PASS | `.runtime/api-tx-nested.json` |
 | N7 | DELEGATECALL value not counted as a transfer | unit test | PASS | `.runtime/cargo-test.log` |
 | N8 | Top-level value not double counted | unit test | PASS | same |
@@ -217,8 +217,8 @@ individual `make` targets). It is not hand-written.
 | N14 | Immediate creator/factory vs EOA sender separated | trace + test | PASS | `.runtime/api-tx-nested.json` |
 | N15 | Init code / runtime / constructor args boundaries not confused | decoder + tokenURI evidence | PASS | `.runtime/api-token-vault.json` |
 | N16 | Unknown constructor args not guessed | decoder | PASS | `crates/core/src/decode` |
-| N17 | SELFDESTRUCT per hardfork | decoder | PASS | same |
-| N18 | "No internal call", "not yet ingested", "trace unsupported", "trace error" distinguished | API + UI states | PASS | `.runtime/api-tx-nested.json`, `web/components` |
+| N17 | SELFDESTRUCT effects per hardfork | Depth changes alone cannot establish these effects | OPEN | [Data coverage](coverage.md) |
+| N18 | Separate trace availability from individual job status | The UI distinguishes pending, failed, unsupported, unknown and collected traces | PASS | `crates/core/src/db/read/address.rs`, `web/components/tx/trace-tree.tsx` |
 
 ## Token standards
 
@@ -237,7 +237,7 @@ individual `make` targets). It is not hand-written.
 | K11 | ERC-4337 verified EntryPoint/version and bundle relation | official artifact deployed, bytecode matched except recorded immutable windows, registered | PASS | `.runtime/fixtures.json` → `erc4337` |
 | K12 | UserOperation ≠ L1 transaction; look-alike event not EntryPoint proof | registration gate + decoder test | PASS | `.runtime/fixtures.json`, `.runtime/cargo-test.log` |
 | K13 | Compatible EntryPoint release/artifact pinned | `@account-abstraction/contracts@0.7.0` | PASS | `fixtures/artifacts/README.md` |
-| K14 | Deterministic signed UserOperation via `handleOps`; no separate bundler | conditional | UNSUPPORTED | a bundler and its mempool are out of scope by design; the decoder fixture covers UserOperationEvent, and no bundler was added (`docs/coverage.md`) |
+| K14 | Signed UserOperation through the registered EntryPoint | Check the matching UserOperationEvent and bundle transaction | PASS | Ganache test fixture, `scenarios.erc4337.user_operation` |
 | K15 | ERC-20/721 shared topic disambiguated; unknown/ambiguous otherwise | unit tests | PASS | `.runtime/cargo-test.log` |
 | K16 | Optional/invalid metadata, bytes32 variants, revert, missing values handled | unit tests | PASS | same |
 | K17 | No default 18 decimals | itest `token.decimals` | PASS | `.runtime/itest.json` |
@@ -255,15 +255,15 @@ individual `make` targets). It is not hand-written.
 | --- | --- | --- | --- | --- |
 | B1 | Contract page: bytecode, code hash, deployment, creator, ABI when present, safe reads | API/UI | PASS | `.runtime/api-contract.json` |
 | B2 | No write-contract UI | no such route | PASS | `crates/api/src/main.rs` |
-| B3 | Local build artifacts imported only through the CLI | fixture tool | PASS | `crates/fixtures` |
+| B3 | Local verification records imported through `explorer-verify` | Compare runtime bytecode after indexing | PASS | `crates/fixtures/src/bin/verify.rs` |
 | B4 | Test contracts' source/ABI/compiler settings linkable | artifacts committed | PASS | `fixtures/artifacts` |
-| B5 | "Verified" requires a bytecode match with compiler/optimizer/evmVersion/library/immutable references | `compare_runtime` | PASS | `crates/fixtures/src/abi.rs` |
-| B6 | ABI alone ≠ source verification; full/partial/unverified distinguished | `verification` field | PASS | `.runtime/api-contract.json` |
+| B5 | Rebuild source with the declared compiler, optimizer, EVM version and links | Runtime comparison exists. Recompilation remains open | OPEN | `crates/core/src/verify.rs`, `crates/fixtures/src/bin/verify.rs` |
+| B6 | Runtime comparison distinguishes full, partial and unverified | Full means byte equality. A partial result records tolerated byte ranges | PASS | `crates/core/src/verify.rs` |
 | B7 | No invented source | no such code path | PASS | code |
-| B8 | Selector match is not proof; ambiguous result shown as candidates | `selectors.rs` | PASS | `.runtime/cargo-test.log` |
+| B8 | Selector lookup supplies candidate method names | `crates/core/src/decode/signatures.rs` | PASS | `.runtime/cargo-test.log` |
 | B9 | Raw calldata/topic/data always accessible | API | PASS | `.runtime/api-tx-nested.json` |
 | B10 | Proxy: EIP-1967 implementation/beacon, EIP-1167 clone, upgrade history | unit tests + code path | PASS | `.runtime/cargo-test.log` |
-| B11 | No decoding with today's implementation ABI | proxy history stored | PASS | `proxy_history` table |
+| B11 | Current implementation ABI displayed on a proxy | Historical ABI resolution at call time needs separate evidence | OPEN | `web/app/contracts/[address]/page.tsx` |
 | B12 | Block/tx order context used; ambiguity labelled | `detection_block` | PASS | `.runtime/api-status.json` |
 | B13 | Unsupported proxy/diamond not "solved" | docs | PASS | `docs/limitations.md` |
 | B14 | NFT metadata: HTTP(S), configurable IPFS gateway, bounded data URI, timeout, size, retry, error cache | `metadata.rs` | PASS | `.runtime/api-address.json`, unit tests |
@@ -280,8 +280,8 @@ individual `make` targets). It is not hand-written.
 | U2 | Tables, hierarchy, spacing, monospace hash, light/dark, mobile | CSS + e2e | PASS | `.runtime/e2e.log` |
 | U3 | No unnecessary animation or decoration | CSS review | PASS | `web/app/styles` |
 | U4 | Dashboard with real head, indexed head, sync, latest blocks/txs, measured stats | e2e | PASS | `.runtime/e2e.log` |
-| U5 | Block list and detail | e2e | PASS | same |
-| U6 | Transaction list and detail | e2e | PASS | same |
+| U5 | Block list, filters, gas targets and expandable details | Block page | PASS | `web/app/blocks/[id]/page.tsx` |
+| U6 | Transaction list, detail tabs and conditional State view | Playwright skips the state-specific case when prestate data is missing | PASS | `web/e2e/pages.spec.ts`, `web/lib/routes.ts` |
 | U7 | Address/contract detail with tabs (transactions, internal, transfers, tokens, NFTs, creations, logs) | e2e | PASS | same |
 | U8 | Token list and detail | API + UI | PASS | `.runtime/api-token-vault.json` |
 | U9 | NFT collection and token detail; ERC-1155 multi-owner | API + UI | PASS | `.runtime/fixtures.json` |
@@ -294,7 +294,7 @@ individual `make` targets). It is not hand-written.
 | U16 | Ambiguous hash type resolved by querying | `search` | PASS | same |
 | U17 | Filters and pagination in the URL | e2e | PASS | `.runtime/e2e.log` |
 | U18 | Links, copy, time, direction, status, mint/burn labels | UI components | PASS | `web/components` |
-| U19 | Keyboard access, focus, contrast, responsive tables | e2e + components | PASS | same |
+| U19 | Keyboard access, focus, contrast and responsive tables across themes | Automated accessibility audit pending | OPEN | [Roadmap](roadmap.md) |
 | U20 | loading / genuinely empty / not found / error / not indexed / unsupported states | e2e | PASS | `.runtime/e2e.log` |
 | U21 | Charts from real queries; no fake price/market cap/counters; no placeholders | API contract has no price fields | PASS | `docs/api.md` |
 | U22 | Live updates over SSE with bounded refresh; polling fallback | `live-head`, `/events` | PASS | `.runtime/e2e.log` |
@@ -309,12 +309,12 @@ individual `make` targets). It is not hand-written.
 | F2 | No N+1; pools, batches, bounded queues, precomputed stats | read/bench | PASS | `docs/performance.md` |
 | F3 | Reorg cache invalidation tested | itest `reorg.rollback` | PASS | `.runtime/itest.json` |
 | F4 | Indexing/metadata does not block frontend queries | async workers | PASS | `.runtime/api-status.json` |
-| F5 | Large logs/traces paginated or lazy | keyset + 250k cap | PASS | `crates/core/src/db/read` |
+| F5 | Large logs and traces | Logs use cursors. The trace response still returns all reconstructed frames | OPEN | `crates/core/src/db/read/address.rs` |
 | F6 | No full data shipped to the browser; filters/sort in the backend | API | PASS | `docs/api.md` |
 | F7 | Head/chain in cache keys | queries | PASS | `crates/core/src/db/read` |
 | F8 | Benchmark dataset ≥ 1 000 blocks / 10 000 tx / 50 000 logs from real Ganache | fixture + stress | PASS | `.runtime/bench-read.json` |
 | F9 | Synthetic PostgreSQL scale ≥ 100 000 tx / 1 000 000 logs, labelled | write bench | PASS | `.runtime/bench-write.json` |
-| F10 | Environment recorded (4 vCPU / 8 GiB budget) | bench `environment` | PASS | `.runtime/bench-read.json` |
+| F10 | Document benchmark environment | 4 vCPU / 8 GiB was the reference budget. Containers were not pinned to that limit | PASS | [Performance](performance.md) |
 | F11 | 50 concurrent reads ≥ 120 s; no single-key repetition | bench | PASS | same |
 | F12 | p95 gates: list/detail ≤ 300 ms, search ≤ 500 ms, error < 0.1 % | bench | PASS | same |
 | F13 | Report warm/cold, p50/p95/p99, throughput, RSS, DB size, tx/s, backlog | benchmark output | PASS | same |
@@ -332,8 +332,8 @@ individual `make` targets). It is not hand-written.
 | --- | --- | --- | --- | --- |
 | X1 | Tests use a separate Docker test network and clean volume | `evm-explorer-test` | PASS | `docker-compose.test.yml` |
 | X2 | Never snapshot/revert/reset/stress/deploy on the user's Ganache | external mode reads only; mutation only on the test chain | PASS | `scripts/verify.sh`, `crates/itest` |
-| X3 | Signing only on the selected local test chain and expected chain id | `ALLOW_CHAIN_MUTATION=1` guard | PASS | `crates/itest/src/main.rs` |
-| X4 | No key or mnemonic in the explorer runtime | node signs `eth_sendTransaction` | PASS | `crates/fixtures/src/scenarios.rs` |
+| X3 | Fixture signer matches the account owner | Explicit signer comparison before deployment. Chain mutation checks run only on the test stack | PASS | `crates/fixtures/src/scenarios.rs`, `crates/itest/src/main.rs` |
+| X4 | Explorer API and indexer require no signing keys | The separate fixture signs with a public development test vector | PASS | `crates/fixtures/src/erc4337.rs` |
 | X5 | Fixtures compiled, deployed, sent, receipt awaited, manifest written | fixtures run | PASS | `.runtime/fixtures.json` |
 | X6 | Expectations not copied from the indexer; independent RPC/state | itest | PASS | `.runtime/itest.json` |
 | X7 | Revert tests use a real mined failure, not `estimateGas` | nested scenarios | PASS | `.runtime/fixtures.json` |
@@ -353,7 +353,7 @@ individual `make` targets). It is not hand-written.
 | id | behaviour | verification | status | evidence |
 | --- | --- | --- | --- | --- |
 | L1 | Working source, lockfiles, Dockerfiles, Compose, `.env.example`, migrations, fixture contracts, seed, tests, benchmarks | repository | PASS | tree |
-| L2 | README: setup, default addresses, existing Ganache, tests, benchmarks, backup, re-index, troubleshooting | README | PASS | `README.md` |
+| L2 | README covers setup, profiles and verification | See linked guides for operational limits | PASS | `README.md` |
 | L3 | Commands documented only after being run | this file | PASS | `.runtime/` |
 | L4 | Makefile entry points + direct Docker commands | `Makefile` | PASS | `Makefile` |
 | L5 | `docs/architecture.md` | present | PASS | `docs/architecture.md` |
@@ -363,16 +363,14 @@ individual `make` targets). It is not hand-written.
 | L9 | `docs/limitations.md` | present | PASS | `docs/limitations.md` |
 | L10 | Final report: URLs, commands, results, links, measurements, remaining limits | this file + README | PASS | this file |
 
-## Notes on the two conditional items
+## Profile-specific evidence
 
-* `R11`/`R12`: Ganache v7.7.3 accepts the `tracer` option but answers with
-  structLogs, and has no `trace_*`/`debug_traceBlock*` family. The explorer
-  records this as `UNSUPPORTED` with the exact reason from the node and uses its
-  own structLogs interpreter; it does not silently pretend the call tree came
-  from `callTracer`.
-* `K14`: a bundler is out of scope, so no UserOperation is submitted. The
-  official EntryPoint artifact is deployed on the isolated test chain, its
-  deployed bytecode is compared with the artifact (matching except two recorded
-  20-byte embedded-address windows), and it is registered so
-  `UserOperationEvent` decoding is covered by the decoder test. This is the
-  documented conditional boundary, not a hidden gap.
+Ganache v7.7.3 returns opcode logs for `callTracer` requests and lacks
+the trace methods in R12. The [Anvil profile](pos.md) has different RPC
+capabilities. Run the probe on each endpoint before interpreting coverage.
+
+For K14, the isolated Ganache fixture uses a public development signer and a
+local account that submits `handleOps`. Its manifest records the bundle
+transaction hash and operation hash separately. The fixture checks both
+receipt status and the matching EntryPoint event. This covers a signed
+operation without a standalone bundler service.

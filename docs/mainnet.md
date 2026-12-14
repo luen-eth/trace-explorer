@@ -12,7 +12,7 @@ Because a backfill from genesis to 100 000 is a multi-hour job at public-RPC
 rate limits (≈100 000 block requests and several hundred thousand receipt
 requests), the demo indexes a 1 001-block window that *ends* at 100 000 and
 labels the historical gap. The full run is the same command with
-`START_BLOCK=0` and `END_BLOCK` unset.
+`START_BLOCK=0` and an explicitly empty `END_BLOCK=` on a fresh database.
 
 ## Result
 
@@ -70,9 +70,13 @@ The trace enrichment is therefore off and recorded as unsupported, not as
 ## Full history run
 
 ```bash
-START_BLOCK=0 END_BLOCK= docker compose -f docker-compose.mainnet.yml up -d
+# Set MAINNET_RPC_URL to an archive endpoint in your environment first.
+START_BLOCK=0 END_BLOCK= docker compose -p trace-history -f docker-compose.mainnet.yml up --build -d
 ```
 
-The run is resumable: the checkpoint is durable, and a restart continues from
-the last committed block. An archive RPC with a token is required for old
-receipts and logs; the explorer records the fallback it used.
+An unset END_BLOCK keeps the 100,000 demo limit. An explicit empty value
+removes it. Starting a separate Compose project uses a fresh volume. Choose
+different published ports if the demo is still running. The starting height
+belongs to the stored chain instance, and restarts resume from its checkpoint.
+An archive endpoint must serve historical receipts and logs. A complete
+mainnet backfill has not been validated here.

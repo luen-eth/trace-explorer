@@ -43,7 +43,7 @@ export default async function ContractsPage({
     <>
       <PageHeading
         title="Contracts"
-        subtitle="Deployed code in the index. Verification is reported by the backend: an ABI alone never implies verified source."
+        subtitle="Explore deployed contracts and their verification status."
         testId="page-title"
       />
       <TabNav

@@ -22,7 +22,6 @@ import { getBlock, getTransaction, getTransactionStateDiffCached } from "@/lib/a
 import { MISSING, formatCount, formatFeeBreakdown, formatIntegerString, formatInt, formatTimestamp, formatNative, formatGwei } from "@/lib/format";
 import { blockPath, firstParam, parseTxTab, txTabPath, TX_TABS, type SearchParams } from "@/lib/routes";
 import type { TransactionDetailResponse } from "@/lib/types";
-import { truncateMiddle } from "@/lib/units";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +42,7 @@ export default async function TransactionPage({ params, searchParams }: PageProp
 
   return (
     <>
-      <Suspense fallback={<DetailSkeleton rows={8} />}>
+      <Suspense key={`${hash}:${tab}`} fallback={<DetailSkeleton rows={8} />}>
         <TransactionDetailView hash={hash} tab={tab} />
       </Suspense>
       <Suspense fallback={<p className="data-note">Checking indexed head…</p>}>
@@ -107,6 +106,11 @@ async function TransactionDetailView({ hash, tab }: { hash: string; tab: string 
   const logs = data.logs ?? [];
   const transfers = data.token_transfers ?? [];
   const occurrences = data.occurrences ?? [];
+  // The tree includes the outer transaction. Only count internal calls once
+  // the indexer has returned a complete trace.
+  const internalCallCount = data.trace?.complete && data.trace.frames?.length
+    ? data.trace.frames.length - (data.trace.frames[0]?.top_level ? 1 : 0)
+    : null;
 
   // The State tab exists only when the node actually serves a diff; when the
   // user lands on ?tab=state anyway, the honest reason is shown instead.
@@ -125,8 +129,8 @@ async function TransactionDetailView({ hash, tab }: { hash: string; tab: string 
           ? logs.length
           : entry.id === "transfers"
             ? transfers.length
-            : entry.id === "internal" && data.trace?.frames
-              ? data.trace.frames.length
+            : entry.id === "internal"
+              ? internalCallCount
               : null,
     }),
   );
@@ -134,7 +138,7 @@ async function TransactionDetailView({ hash, tab }: { hash: string; tab: string 
   return (
     <>
       <PageHeading
-        title={`Transaction ${truncateMiddle(tx.hash, 10, 8)}`}
+        title="Transaction"
         testId="tx-title"
         subtitle={
           <span className="heading-meta">
@@ -171,9 +175,6 @@ async function TransactionDetailView({ hash, tab }: { hash: string; tab: string 
               <h2 className="panel-title">Overview</h2>
             </header>
             <FieldList>
-              <Field label="Hash" wide>
-                <HashLink hash={tx.hash} kind="tx" full />
-              </Field>
               <Field label="Status">
                 <StatusBadge status={receipt?.status ?? tx.status} />
               </Field>

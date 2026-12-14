@@ -34,7 +34,7 @@ export default async function AddressPage({ params, searchParams }: PageProps) {
   return (
     <>
       <PageHeading
-        title={`Address ${truncateMiddle(address, 10, 8)}`}
+        title="Address"
         testId="page-title"
         subtitle={
           <span className="inline-value">

@@ -173,11 +173,24 @@ export function txTabPath(hash: string, tab: TxTab): string {
 }
 
 export const NAV_LINKS: { href: string; label: string }[] = [
-  { href: "/", label: "Home" },
+  { href: "/", label: "Overview" },
   { href: "/blocks", label: "Blocks" },
   { href: "/txs", label: "Transactions" },
   { href: "/tokens", label: "Tokens" },
   { href: "/contracts", label: "Contracts" },
   { href: "/logs", label: "Logs" },
-  { href: "/status", label: "Status" },
 ];
+
+export const SEARCH_SCOPES = {
+  "": "All filters",
+  block: "Blocks",
+  transaction: "Transactions",
+  address: "Addresses",
+  token: "Tokens",
+} as const;
+
+export type SearchScope = keyof typeof SEARCH_SCOPES;
+
+export function parseSearchScope(raw?: string): SearchScope {
+  return raw && Object.hasOwn(SEARCH_SCOPES, raw) ? raw as SearchScope : "";
+}

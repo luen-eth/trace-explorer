@@ -45,7 +45,7 @@ export default async function NftCollectionPage({ params, searchParams }: PagePr
   return (
     <>
       <PageHeading
-        title={`NFT collection ${truncateMiddle(address, 8, 6)}`}
+        title="NFT collection"
         testId="page-title"
         subtitle={
           <span className="inline-value">

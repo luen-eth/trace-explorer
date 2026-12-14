@@ -11,15 +11,16 @@ use serde_json::Value;
 
 use crate::util::hex;
 
-#[derive(Debug, Clone)]
-pub struct StepInfo {
-    pub depth: u32,
-    pub op: String,
-    pub gas: u64,
-    pub gas_cost: u64,
-    pub stack: Vec<Vec<u8>>,
-    pub memory: Vec<u8>,
-    pub error: Option<String>,
+// Keep a view into the RPC response. Most opcodes never need a single
+// word of stack or memory. Decode just the operands of frame boundaries.
+#[derive(Debug, Clone, Copy)]
+struct StepInfo<'a> {
+    depth: u32,
+    op: &'a str,
+    gas: u64,
+    gas_cost: u64,
+    raw: &'a Value,
+    error: Option<&'a str>,
 }
 
 fn num_u64(v: Option<&Value>) -> Option<u64> {
@@ -35,88 +36,65 @@ fn num_u64(v: Option<&Value>) -> Option<u64> {
     u64::from_str_radix(raw, 16).ok()
 }
 
-impl StepInfo {
-    fn parse(v: &Value) -> Option<Self> {
-        let obj = v.as_object()?;
-        let depth = obj.get("depth").and_then(|v| num_u64(Some(v))).unwrap_or(0) as u32;
-        let op = obj.get("op").and_then(|o| o.as_str())?.to_string();
-        let gas = obj.get("gas").and_then(|v| num_u64(Some(v))).unwrap_or(0);
-        let gas_cost = obj.get("gasCost").and_then(|v| num_u64(Some(v))).unwrap_or(0);
-        let stack = obj
-            .get("stack")
-            .and_then(|s| s.as_array())
-            .map(|items| items.iter().filter_map(stack_word).collect())
-            .unwrap_or_default();
-        let memory = obj
-            .get("memory")
-            .and_then(|m| m.as_array())
-            .map(|items| {
-                let mut out = Vec::with_capacity(items.len() * 32);
-                for item in items {
-                    match item.as_str().and_then(|s| {
-                        let raw = s.strip_prefix("0x").unwrap_or(s);
-                        hex::decode(raw).ok()
-                    }) {
-                        Some(mut b) => out.append(&mut b),
-                        None => out.extend_from_slice(&[0u8; 32]),
-                    }
-                }
-                out
-            })
-            .unwrap_or_default();
-        let error = obj
-            .get("error")
-            .and_then(|e| e.as_str())
-            .filter(|e| !e.is_empty())
-            .map(str::to_string);
-        Some(Self { depth, op, gas, gas_cost, stack, memory, error })
+impl<'a> StepInfo<'a> {
+    fn parse(raw: &'a Value) -> Option<Self> {
+        let obj = raw.as_object()?;
+        Some(Self {
+            depth: num_u64(obj.get("depth"))?.try_into().ok()?,
+            op: obj.get("op")?.as_str()?,
+            gas: num_u64(obj.get("gas")).unwrap_or(0),
+            gas_cost: num_u64(obj.get("gasCost")).unwrap_or(0),
+            raw,
+            error: obj
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+        })
     }
 
-    fn stack_at(&self, from_top: usize) -> Option<&Vec<u8>> {
-        let len = self.stack.len();
-        if len < from_top + 1 {
+    // structLogs is bottom-to-top. Never filter invalid words out of the
+    // array: doing so would shift every operand below the malformed one.
+    fn stack_u256(&self, from_top: usize) -> Option<U256> {
+        let words = self.raw.get("stack")?.as_array()?;
+        let word = words
+            .get(words.len().checked_sub(from_top + 1)?)?
+            .as_str()?;
+        let digits = word.strip_prefix("0x").unwrap_or(word);
+        if digits.is_empty() || digits.len() > 64 {
             return None;
         }
-        self.stack.get(len - 1 - from_top)
-    }
-
-    fn stack_u256(&self, from_top: usize) -> Option<U256> {
-        self.stack_at(from_top).map(|w| U256::from_be_slice(w))
+        U256::from_str_radix(digits, 16).ok()
     }
 
     fn stack_addr(&self, from_top: usize) -> Option<Address> {
-        let w = self.stack_at(from_top)?;
-        Some(Address::from_slice(&w[12..]))
+        let bytes = self.stack_u256(from_top)?.to_be_bytes::<32>();
+        Some(Address::from_slice(&bytes[12..]))
     }
 
     fn memory_slice(&self, offset: U256, size: U256) -> Option<Vec<u8>> {
-        let offset: usize = offset.try_into().ok()?;
-        let size: usize = size.try_into().ok()?;
-        if size == 0 {
+        if size.is_zero() {
             return Some(Vec::new());
         }
+        let offset: usize = offset.try_into().ok()?;
+        let size: usize = size.try_into().ok()?;
         let end = offset.checked_add(size)?;
-        if self.memory.len() < end {
-            return None;
+        let memory = self.raw.get("memory")?.as_array()?;
+        let words = memory.get(offset / 32..end.div_ceil(32))?;
+        let mut bytes = Vec::with_capacity(size);
+        let mut skip = offset % 32;
+        for word in words {
+            let word = word.as_str()?;
+            let digits = word.strip_prefix("0x").unwrap_or(word);
+            if digits.len() != 64 {
+                return None;
+            }
+            let take = (32 - skip).min(size - bytes.len());
+            let part = digits.get(2 * skip..2 * (skip + take))?;
+            bytes.extend(hex::decode(part).ok()?);
+            skip = 0;
         }
-        Some(self.memory[offset..end].to_vec())
+        Some(bytes)
     }
-}
-
-fn stack_word(v: &Value) -> Option<Vec<u8>> {
-    let s = v.as_str()?;
-    let raw = s.strip_prefix("0x").unwrap_or(s);
-    let trimmed = raw.trim_start_matches('0');
-    let padded = if trimmed.is_empty() {
-        "0".repeat(64)
-    } else {
-        format!("{:0>64}", trimmed)
-    };
-    let bytes = hex::decode(&padded).ok()?;
-    if bytes.len() < 32 {
-        return None;
-    }
-    Some(bytes[bytes.len() - 32..].to_vec())
 }
 
 #[derive(Debug, Clone)]
@@ -163,16 +141,18 @@ pub struct RootContext<'a> {
     pub nonce: U256,
 }
 
-struct FrameState {
+struct FrameState<'a> {
+    // A delegate call changes the code, but keeps the caller's account.
+    account: Option<Address>,
     frame: CallFrame,
     start_gas: u64,
-    last_step: Option<StepInfo>,
+    last_step: Option<StepInfo<'a>>,
     child_count: u32,
 }
 
 fn is_precompile(a: &Address) -> bool {
     let bytes = a.0;
-    bytes[..19].iter().all(|b| *b == 0) && bytes[19] <= 0x11
+    bytes[..19].iter().all(|b| *b == 0) && (1..=0x11).contains(&bytes[19])
 }
 
 pub fn create_address_rlp(sender: &Address, nonce: &U256) -> Address {
@@ -221,14 +201,16 @@ pub fn create2_address(sender: &Address, salt: &[u8], init_code: &[u8]) -> Addre
     Address::from_slice(&h[12..])
 }
 
-/// Rebuild the call tree. Returns the root frame even when structLogs are empty.
+/// Rebuild the tree only when the transaction outcome is known. An empty
+/// opcode list is valid for a simple transfer with a known outcome.
 pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
-    let steps: Vec<StepInfo> = struct_logs
-        .get("structLogs")
-        .and_then(|s| s.as_array())
-        .map(|items| items.iter().filter_map(StepInfo::parse).collect())
-        .unwrap_or_default();
-
+    let raw = struct_logs.get("structLogs").and_then(Value::as_array);
+    let logs = raw.map(Vec::as_slice).unwrap_or_default();
+    let mut steps = logs.iter().filter_map(StepInfo::parse).peekable();
+    let mut imported_ops = 0;
+    let mut note = raw
+        .is_none()
+        .then(|| "missing or invalid structLogs".to_string());
     let top_is_create = root.to.is_none();
     let mut next_nonce: HashMap<Address, U256> = HashMap::new();
     next_nonce.insert(root.from, root.nonce);
@@ -243,17 +225,36 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
         addr
     });
 
-    let root_success = root.status.map(|s| s == 1).unwrap_or(true);
+    // Pre-Byzantium receipts contain a state root instead of a status bit.
+    // Use the tracer's explicit verdict if available. Never publish guessed effects.
+    let Some(root_success) = root.status.map(|s| s == 1).or_else(|| {
+        struct_logs
+            .get("failed")
+            .and_then(Value::as_bool)
+            .map(|failed| !failed)
+    }) else {
+        return TraceResult {
+            frames: Vec::new(),
+            complete: false,
+            note: Some("missing transaction outcome in receipt and trace".into()),
+            imported_ops: 0,
+        };
+    };
     // geth/Ganache structLogs use a 1-based depth; the root frame must match
     // the depth of the first step so that depth transitions line up.
-    let root_depth = steps.first().map(|s| s.depth).unwrap_or(0);
+    let root_depth = steps.peek().map(|s| s.depth).unwrap_or(0);
     frames.push(FrameState {
+        account: root.to.or(top_created),
         frame: CallFrame {
             path: "root".to_string(),
             parent_path: None,
             depth: root_depth,
             order_index: 0,
-            call_type: if top_is_create { "CREATE".into() } else { "CALL".into() },
+            call_type: if top_is_create {
+                "CREATE".into()
+            } else {
+                "CALL".into()
+            },
             from: Some(root.from),
             to: root.to,
             code_address: root.to,
@@ -275,30 +276,26 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
         child_count: 0,
     });
 
-    if steps.is_empty() {
-        let mut f = frames.pop().unwrap().frame;
-        if !root_success {
-            f.reverted = true;
-            f.error = Some("transaction failed".to_string());
+    for step in steps {
+        imported_ops += 1;
+        if step.depth < root_depth {
+            note.get_or_insert_with(|| "opcode depth fell below the root".into());
+            break;
         }
-        out.push(f);
-        return TraceResult { frames: out, complete: true, note: None, imported_ops: 0 };
-    }
-
-    let mut complete = true;
-    let mut note: Option<String> = None;
-
-    for step in &steps {
-        while frames.last().map(|f| f.frame.depth).unwrap_or(0) > step.depth {
-            close_frame(&mut frames, &mut out);
+        while frames.last().is_some_and(|f| f.frame.depth > step.depth) {
+            close_frame(&mut frames, &mut out, Some(&step), &mut note);
         }
 
         let cur_depth = frames.last().map(|f| f.frame.depth).unwrap_or(0);
 
         if step.depth > cur_depth {
             let parent_idx = frames.len() - 1;
-            let prev = frames[parent_idx].last_step.clone();
-            let parent_code = frames[parent_idx].frame.code_address;
+            if step.depth != cur_depth + 1 {
+                note.get_or_insert_with(|| "opcode depth skipped a frame".into());
+                break;
+            }
+            let prev = frames[parent_idx].last_step;
+            let parent_code = frames[parent_idx].account;
             let parent_from = frames[parent_idx].frame.from;
             let parent_path = frames[parent_idx].frame.path.clone();
             let order = seq;
@@ -330,21 +327,15 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
             let mut ok = true;
             match &prev {
                 Some(prev) => {
-                    if let Err(e) = open_child(
-                        &mut child,
-                        prev,
-                        parent_code,
-                        &mut next_nonce,
-                        &root.from,
-                    ) {
+                    if let Err(e) =
+                        open_child(&mut child, prev, parent_code, &mut next_nonce, &root.from)
+                    {
                         ok = false;
-                        complete = false;
                         note.get_or_insert(e);
                     }
                 }
                 None => {
                     ok = false;
-                    complete = false;
                     note.get_or_insert_with(|| {
                         "depth increased without a preceding call instruction".to_string()
                     });
@@ -356,10 +347,15 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
                 child.frame_success = false;
                 child.committed_effect = false;
             }
+            let account = match child.call_type.as_str() {
+                "DELEGATECALL" | "CALLCODE" => parent_code,
+                _ => child.to,
+            };
             frames.push(FrameState {
+                account,
                 frame: child,
                 start_gas: step.gas,
-                last_step: Some(step.clone()),
+                last_step: Some(step),
                 child_count: 0,
             });
             continue;
@@ -369,12 +365,12 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
             if f.last_step.is_none() {
                 f.start_gas = step.gas;
             }
-            f.last_step = Some(step.clone());
+            f.last_step = Some(step);
         }
     }
 
     while !frames.is_empty() {
-        close_frame(&mut frames, &mut out);
+        close_frame(&mut frames, &mut out, None, &mut note);
     }
 
     out.sort_by_key(|f| f.order_index);
@@ -384,7 +380,8 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
         f.frame_success = root_success;
         if !root_success {
             f.reverted = true;
-            f.error.get_or_insert_with(|| "transaction failed".to_string());
+            f.error
+                .get_or_insert_with(|| "transaction failed".to_string());
         } else {
             f.reverted = false;
             if f.error.as_deref() == Some("transaction failed") {
@@ -394,16 +391,33 @@ pub fn build(struct_logs: &Value, root: &RootContext<'_>) -> TraceResult {
         f.committed_effect = root_success;
     }
 
-    TraceResult { frames: out, complete, note, imported_ops: steps.len() }
+    if imported_ops != logs.len() {
+        note.get_or_insert_with(|| "malformed opcode step".into());
+    }
+    TraceResult {
+        frames: out,
+        complete: note.is_none(),
+        note,
+        imported_ops,
+    }
 }
 
-fn close_frame(frames: &mut Vec<FrameState>, out: &mut Vec<CallFrame>) {
+fn close_frame(
+    frames: &mut Vec<FrameState<'_>>,
+    out: &mut Vec<CallFrame>,
+    resumed: Option<&StepInfo<'_>>,
+    note: &mut Option<String>,
+) {
     let Some(state) = frames.pop() else { return };
     let mut f = state.frame;
     if let Some(last) = &state.last_step {
         if last.op == "RETURN" || last.op == "REVERT" {
-            if let (Some(off), Some(size)) = (last.stack_u256(1), last.stack_u256(0)) {
-                f.output = last.memory_slice(off, size);
+            f.output = last
+                .stack_u256(0)
+                .zip(last.stack_u256(1))
+                .and_then(|(off, size)| last.memory_slice(off, size));
+            if f.output.is_none() {
+                note.get_or_insert_with(|| "missing or malformed return memory".into());
             }
         }
         if last.op == "REVERT" {
@@ -411,11 +425,29 @@ fn close_frame(frames: &mut Vec<FrameState>, out: &mut Vec<CallFrame>) {
             f.error = Some("execution reverted".to_string());
         } else if let Some(err) = &last.error {
             f.reverted = true;
-            f.error = Some(err.clone());
+            f.error = Some((*err).to_owned());
         }
         let end_gas = last.gas.saturating_sub(last.gas_cost);
         if f.gas_used.is_none() && state.start_gas >= end_gas {
             f.gas_used = Some(U256::from(state.start_gas - end_gas));
+        }
+    }
+    // CREATE returns the deployed address on the parent's resumed stack.
+    // A contract's nonce may predate this transaction.
+    if matches!(f.call_type.as_str(), "CREATE" | "CREATE2") && !f.top_level {
+        if let Some(address) = resumed
+            .filter(|s| s.depth + 1 == f.depth)
+            .and_then(|s| s.stack_addr(0))
+        {
+            if address.is_zero() {
+                f.reverted = true;
+                f.error
+                    .get_or_insert_with(|| "contract creation failed".to_owned());
+            } else {
+                f.created_address = Some(address);
+                f.to = Some(address);
+                f.code_address = Some(address);
+            }
         }
     }
     if f.path.is_empty() {
@@ -433,59 +465,41 @@ fn open_child(
     tx_from: &Address,
 ) -> Result<(), String> {
     let creator = parent_code.unwrap_or(*tx_from);
-    match prev.op.as_str() {
-        "CALL" => {
-            let gas = prev.stack_u256(6).ok_or("CALL stack too short")?;
-            let to = prev.stack_addr(5).ok_or("CALL target missing")?;
-            let value = prev.stack_u256(4).ok_or("CALL value missing")?;
-            let in_off = prev.stack_u256(3).ok_or("CALL input offset missing")?;
-            let in_size = prev.stack_u256(2).ok_or("CALL input size missing")?;
-            child.call_type = "CALL".into();
+    match prev.op {
+        "CALL" | "CALLCODE" | "STATICCALL" | "DELEGATECALL" => {
+            let has_value = matches!(prev.op, "CALL" | "CALLCODE");
+            let input = if has_value { 3 } else { 2 };
+            child.call_type = prev.op.to_owned();
+            let gas = prev.stack_u256(0).ok_or("missing call gas")?;
+            let to = prev.stack_addr(1).ok_or("missing call target")?;
+            let value = if has_value {
+                prev.stack_u256(2).ok_or("missing call value")?
+            } else {
+                U256::ZERO
+            };
+            let offset = prev.stack_u256(input).ok_or("missing input offset")?;
+            let size = prev.stack_u256(input + 1).ok_or("missing input size")?;
             child.to = Some(to);
             child.code_address = Some(to);
-            child.value = value;
-            child.input = prev.memory_slice(in_off, in_size).unwrap_or_default();
+            // CALLCODE runs in the caller's account and transfers no funds.
+            child.value = if prev.op == "CALL" { value } else { U256::ZERO };
             child.gas = Some(gas);
             child.precompile = is_precompile(&to);
-            Ok(())
-        }
-        "STATICCALL" => {
-            let gas = prev.stack_u256(5).ok_or("STATICCALL stack too short")?;
-            let to = prev.stack_addr(4).ok_or("STATICCALL target missing")?;
-            let in_off = prev.stack_u256(3).ok_or("STATICCALL input offset missing")?;
-            let in_size = prev.stack_u256(2).ok_or("STATICCALL input size missing")?;
-            child.call_type = "STATICCALL".into();
-            child.to = Some(to);
-            child.code_address = Some(to);
-            child.value = U256::ZERO;
-            child.input = prev.memory_slice(in_off, in_size).unwrap_or_default();
-            child.gas = Some(gas);
-            child.precompile = is_precompile(&to);
-            Ok(())
-        }
-        "DELEGATECALL" | "CALLCODE" => {
-            let gas = prev.stack_u256(5).ok_or("DELEGATECALL stack too short")?;
-            let to = prev.stack_addr(4).ok_or("DELEGATECALL target missing")?;
-            let in_off = prev.stack_u256(3).ok_or("DELEGATECALL input offset missing")?;
-            let in_size = prev.stack_u256(2).ok_or("DELEGATECALL input size missing")?;
-            child.call_type = prev.op.clone();
-            child.to = Some(to);
-            child.code_address = Some(to);
-            // DELEGATECALL runs in the caller's context: no value moves here.
-            child.value = U256::ZERO;
-            child.input = prev.memory_slice(in_off, in_size).unwrap_or_default();
-            child.gas = Some(gas);
+            child.input = prev
+                .memory_slice(offset, size)
+                .ok_or("missing or malformed call memory")?;
             Ok(())
         }
         "CREATE" | "CREATE2" => {
             let is2 = prev.op == "CREATE2";
-            let value = prev.stack_u256(2).ok_or("CREATE value missing")?;
+            child.call_type = prev.op.to_owned();
+            let value = prev.stack_u256(0).ok_or("CREATE value missing")?;
             let offset = prev.stack_u256(1).ok_or("CREATE offset missing")?;
-            let size = prev.stack_u256(0).ok_or("CREATE size missing")?;
-            let init_code = prev.memory_slice(offset, size).unwrap_or_default();
-            child.call_type = if is2 { "CREATE2" } else { "CREATE" }.into();
+            let size = prev.stack_u256(2).ok_or("CREATE size missing")?;
             child.value = value;
-            child.input = init_code.clone();
+            child.input = prev
+                .memory_slice(offset, size)
+                .ok_or("CREATE init code missing")?;
             let nonce = next_nonce.entry(creator).or_insert_with(|| {
                 if creator == *tx_from {
                     U256::ZERO
@@ -496,7 +510,7 @@ fn open_child(
             let created = if is2 {
                 let salt = prev.stack_u256(3).ok_or("CREATE2 salt missing")?;
                 let salt_bytes = salt.to_be_bytes::<32>();
-                create2_address(&creator, &salt_bytes, &init_code)
+                create2_address(&creator, &salt_bytes, &child.input)
             } else {
                 create_address_rlp(&creator, nonce)
             };
@@ -507,7 +521,9 @@ fn open_child(
             Ok(())
         }
         "SELFDESTRUCT" => {
-            let to = prev.stack_addr(0).ok_or("SELFDESTRUCT beneficiary missing")?;
+            let to = prev
+                .stack_addr(0)
+                .ok_or("SELFDESTRUCT beneficiary missing")?;
             child.call_type = "SELFDESTRUCT".into();
             child.to = Some(to);
             child.value = U256::ZERO;
@@ -520,30 +536,29 @@ fn open_child(
 /// A successful inner call inside a reverted outer call did not persist: mark
 /// the whole reverted subtree as not committed.
 pub fn apply_commit_semantics(frames: &mut [CallFrame]) {
-    let reverted_prefixes: Vec<String> =
-        frames.iter().filter(|f| f.reverted).map(|f| f.path.clone()).collect();
-    for f in frames.iter_mut() {
-        if f.reverted {
-            f.committed_effect = false;
-            continue;
+    // Frames are emitted in discovery order. Keep only the active ancestry
+    // instead of comparing every frame with every reverted path.
+    let mut parents: Vec<(u32, bool)> = Vec::new();
+    for frame in frames {
+        while parents
+            .last()
+            .is_some_and(|(depth, _)| *depth >= frame.depth)
+        {
+            parents.pop();
         }
-        let mut committed = f.frame_success;
-        for prefix in &reverted_prefixes {
-            if f.path == *prefix {
-                continue;
-            }
-            if f.path.starts_with(&format!("{prefix}/")) {
-                committed = false;
-                break;
-            }
-        }
-        f.committed_effect = committed;
+        frame.committed_effect = frame.frame_success
+            && !frame.reverted
+            && parents.last().is_none_or(|(_, committed)| *committed);
+        parents.push((frame.depth, frame.committed_effect));
     }
 }
 
 /// Number of opcode steps in a structLogs response (used for coverage metrics).
 pub fn step_count(v: &Value) -> usize {
-    v.get("structLogs").and_then(|s| s.as_array()).map(|a| a.len()).unwrap_or(0)
+    v.get("structLogs")
+        .and_then(|s| s.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0)
 }
 
 pub fn hash_hex(h: &B256) -> String {
@@ -587,6 +602,20 @@ mod tests {
     }
 
     #[test]
+    fn historical_receipt_needs_an_explicit_trace_outcome() {
+        let mut root = ctx(&[]);
+        root.status = None;
+        for failed in [true, false] {
+            let result = build(&json!({"structLogs": [], "failed": failed}), &root);
+            assert!(result.complete);
+            assert_eq!(result.frames[0].committed_effect, !failed);
+        }
+        let unknown = build(&json!({"structLogs": []}), &root);
+        assert!(!unknown.complete);
+        assert!(unknown.frames.is_empty());
+    }
+
+    #[test]
     fn nested_call_is_reconstructed_from_stack_and_memory() {
         let mut mem = vec![0u8; 32];
         mem[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
@@ -594,16 +623,16 @@ mod tests {
             "pc": 100, "op": "CALL", "gas": "0x5000", "gasCost": 2600, "depth": 1,
             "error": "",
             "stack": [
-                word_hex(8000),
-                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
                 word_hex(0), word_hex(0), word_hex(4), word_hex(0), word_hex(0),
+                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
+                word_hex(8000),
             ],
             "memory": [hex::encode(&mem)],
         });
         let child_return = json!({
             "pc": 10, "op": "RETURN", "gas": "0x1000", "gasCost": 0, "depth": 2,
-            "error": "", "stack": [word_hex(0), word_hex(32)],
-            "memory": [hex::encode(&vec![0u8; 32])],
+            "error": "", "stack": [word_hex(32), word_hex(0)],
+            "memory": [hex::encode(&[0u8; 32])],
         });
         let after = json!({
             "pc": 103, "op": "STOP", "gas": "0x4e20", "gasCost": 0, "depth": 1,
@@ -617,7 +646,10 @@ mod tests {
         assert_eq!(root.gas_used, Some(U256::from(50_000u64)));
         let child = res.frames.iter().find(|f| f.path == "root/0").unwrap();
         assert_eq!(child.call_type, "CALL");
-        assert_eq!(child.from, Some(addr("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0")));
+        assert_eq!(
+            child.from,
+            Some(addr("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"))
+        );
         assert_eq!(child.input, vec![0xde, 0xad, 0xbe, 0xef]);
         assert_eq!(child.output.as_deref(), Some([0u8; 32].as_slice()));
         assert!(child.frame_success);
@@ -626,13 +658,127 @@ mod tests {
     }
 
     #[test]
+    fn ganache_self_call_decodes_real_stack_and_return_data() {
+        // Ganache CALL and RETURN operands from FixtureNested.outerRevertAfterSuccess().
+        // The final REVERT uses a short cross-word slice to exercise unaligned offsets.
+        // 0x80 is the input offset, 0x24 its byte count, and the call has zero value.
+        let target = "0x5b9b42d6e4b2e4bf8d42eba32d46918e10899b66";
+        let mut context = ctx_failed(&[]);
+        context.to = Some(addr(target));
+        let logs = json!({"structLogs":[
+            {"depth":1,"op":"CALL","gas":"0x2d733e",
+             "stack":["20","80","24","80","0",addr_word(target),"2d733e"],
+             "memory":[word_hex(0),word_hex(0),word_hex(128),word_hex(0),
+                       format!("80972a7d{}", "00".repeat(28)),format!("00000005{}", "00".repeat(28))]},
+            {"depth":2,"op":"RETURN","stack":["80972a7d","20","80"],
+             "memory":[word_hex(0), word_hex(0),word_hex(128),word_hex(0),word_hex(6)]},
+            {"depth":1,"op":"REVERT","stack":["04","1e"],
+             "memory":[format!("{}08c3","00".repeat(30)), format!("79a0{}", "00".repeat(30))]}
+        ]});
+        let mut result = build(&logs, &context);
+        apply_commit_semantics(&mut result.frames);
+        assert!(result.complete);
+        let child = &result.frames[1];
+        assert_eq!(child.to, context.to);
+        assert_eq!(child.gas, Some(U256::from(0x2d733eu64)));
+        assert_eq!(child.value, U256::ZERO);
+        assert_eq!(
+            hex::encode(&child.input),
+            format!("80972a7d{}", word_hex(5))
+        );
+        assert_eq!(
+            child.output.as_deref(),
+            Some(U256::from(6).to_be_bytes::<32>().as_slice())
+        );
+        assert_eq!(result.frames[0].output, Some(vec![8, 195, 121, 160]));
+        assert!(child.frame_success && !child.committed_effect);
+    }
+
+    #[test]
+    fn calls_with_and_without_value_use_distinct_input_slots() {
+        for op in ["STATICCALL", "CALLCODE", "CALL", "DELEGATECALL"] {
+            let mut stack = vec!["0", "0", "2", "1"];
+            if matches!(op, "CALLCODE" | "CALL") {
+                stack.push("7");
+            }
+            stack.extend(["1234", "abcd"]);
+            let logs = json!({"structLogs":[
+                {"op":op,"depth":1,"stack":stack,"memory":[format!("00cafe{}","00".repeat(29))]},
+                {"op":"STOP","depth":2}
+            ]});
+            let result = build(&logs, &ctx(&[]));
+            assert!(result.complete);
+            let f = &result.frames[1];
+            assert_eq!(f.input, vec![0xca, 0xfe]);
+            assert_eq!(f.value, U256::from(if op == "CALL" { 7 } else { 0 }));
+            assert_eq!(f.gas, Some(U256::from(0xabcd)));
+            assert_eq!(f.to, Some(addr("0000000000000000000000000000000000001234")));
+        }
+    }
+
+    #[test]
+    fn create_reads_init_code_and_trusts_returned_address() {
+        let deployed = "1111111111111111111111111111111111111111";
+        let logs = json!({"structLogs":[
+            {"op":"CREATE","depth":1,"stack":["2","1","a"],"memory":[format!("00cafe{}","00".repeat(29))]},
+            {"op":"STOP","depth":2},
+            {"op":"STOP","depth":1,"stack":[addr_word(deployed)]}
+        ]});
+        let res = build(&logs, &ctx(&[]));
+        assert_eq!(res.frames[1].created_address, Some(addr(deployed)));
+        assert_eq!(res.frames[1].value, U256::from(10));
+        assert_eq!(res.frames[1].input, vec![0xca, 0xfe]);
+        let logs = json!({"structLogs":[
+            {"op":"CREATE2","depth":1,"stack":["3","2","1","a"],"memory":[format!("00cafe{}","00".repeat(29))]},
+            {"op":"STOP","depth":2}
+        ]});
+        let res = build(&logs, &ctx(&[]));
+        let predicted = create2_address(&ctx(&[]).to.unwrap(), &[3], &[0xca, 0xfe]);
+        assert_eq!(res.frames[1].created_address, Some(predicted));
+    }
+
+    #[test]
+    fn malformed_steps_cannot_shift_operands_or_pop_the_root() {
+        let logs = json!({"structLogs":[
+            {"op":"CALL","depth":1,"stack":["0","0","0","0","0","1","invalid","2"]},
+            {"op":"STOP","depth":2},
+            {"op":"STOP","depth":0}
+        ]});
+        let res = build(&logs, &ctx(&[]));
+        assert!(!res.complete);
+        assert_eq!(res.frames[1].to, None);
+        assert!(!build(&json!({"structLogs":[{}]}), &ctx(&[])).complete);
+    }
+
+    #[test]
+    fn sibling_success_survives_a_reverted_subtree() {
+        let logs = json!({"structLogs":[
+            {"op":"CALL","depth":1,"stack":["0","0","0","0","0","1","2"]},
+            {"op":"CALL","depth":2,"stack":["0","0","0","0","0","1","2"]},
+            {"op":"STOP","depth":3},
+            {"op":"REVERT","depth":2,"stack":["0","0"]},
+            {"op":"CALL","depth":1,"stack":["0","0","0","0","0","1","2"]},
+            {"op":"STOP","depth":2}
+        ]});
+        let mut res = build(&logs, &ctx(&[]));
+        apply_commit_semantics(&mut res.frames);
+        assert_eq!(
+            res.frames
+                .iter()
+                .map(|f| f.committed_effect)
+                .collect::<Vec<_>>(),
+            [true, false, false, true]
+        );
+    }
+
+    #[test]
     fn inner_revert_does_not_roll_back_successful_outer_frame() {
         let call_step = json!({
             "op": "CALL", "gas": "0x5000", "gasCost": 2600, "depth": 1,
             "stack": [
-                word_hex(8000),
-                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
                 word_hex(0), word_hex(0), word_hex(0), word_hex(0), word_hex(0),
+                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
+                word_hex(8000),
             ], "memory": [], "pc": 1
         });
         let child_revert = json!({
@@ -655,9 +801,9 @@ mod tests {
         let call_step = json!({
             "op": "CALL", "gas": "0x5000", "gasCost": 200, "depth": 1,
             "stack": [
-                word_hex(8000),
-                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
                 word_hex(0), word_hex(0), word_hex(0), word_hex(0), word_hex(0),
+                addr_word("0xabce6d0a03b008df06e8ac0a227ee5a35dded3b0"),
+                word_hex(8000),
             ], "memory": [], "pc": 1
         });
         let child_return = json!({
@@ -681,8 +827,8 @@ mod tests {
         let call_step = json!({
             "op": "DELEGATECALL", "gas": "0x5000", "gasCost": 100, "depth": 1,
             "stack": [
-                word_hex(8000), word_hex(5000), word_hex(0), word_hex(4),
-                word_hex(0), word_hex(0)
+                word_hex(0), word_hex(0), word_hex(0), word_hex(4),
+                word_hex(5000), word_hex(8000)
             ], "memory": [], "pc": 1
         });
         let child = json!({"op": "STOP", "gas": "0x1000", "gasCost": 0, "depth": 2, "stack": [], "memory": [], "pc": 2});
@@ -695,8 +841,16 @@ mod tests {
 
     #[test]
     fn create2_address_is_deterministic() {
-        let a = create2_address(&addr("0xf023e96f1e0def0ea9cfc1b70562544b58458388"), &[0u8; 32], &[]);
-        let b = create2_address(&addr("0xf023e96f1e0def0ea9cfc1b70562544b58458388"), &[0u8; 32], &[]);
+        let a = create2_address(
+            &addr("0xf023e96f1e0def0ea9cfc1b70562544b58458388"),
+            &[0u8; 32],
+            &[],
+        );
+        let b = create2_address(
+            &addr("0xf023e96f1e0def0ea9cfc1b70562544b58458388"),
+            &[0u8; 32],
+            &[],
+        );
         assert_eq!(a, b);
     }
 
@@ -747,7 +901,3 @@ mod tests {
         assert!(res.note.is_some());
     }
 }
-
-
-
-

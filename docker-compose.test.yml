@@ -73,9 +73,10 @@ services:
       - --server.port=7545
       - --chain.chainId=1337
       - --chain.networkId=5777
-      # Deterministic Ganache test chain: a public fixture phrase, used only by
-      # this isolated network and never for anything of value.
-      - --wallet.deterministic
+      # Public Anvil test vector. FixtureAccount takes its owner from the
+      # deployer, so test account 0 must match the ERC-4337 fixture signer.
+      # Only for this isolated test chain. Never fund these accounts.
+      - "--wallet.mnemonic=test test test test test test test test test test test junk"
       - --wallet.totalAccounts=10
       - --wallet.defaultBalance=1000
       - --miner.blockGasLimit=30000000

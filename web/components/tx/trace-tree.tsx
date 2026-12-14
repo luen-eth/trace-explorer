@@ -1,7 +1,8 @@
 import { AddressLink } from "@/components/address-link";
-
+import { Field, FieldList } from "@/components/stat-card";
+import { Icon } from "@/components/icon";
 import { Badge, type BadgeTone } from "@/components/badge";
-import { MISSING, formatNative } from "@/lib/format";
+import { MISSING, formatNative, formatIntegerString } from "@/lib/format";
 import type { TraceFrame, TraceInfo } from "@/lib/types";
 import { truncateMiddle } from "@/lib/units";
 
@@ -24,48 +25,44 @@ function FrameRow({ frame, index }: { frame: TraceFrame; index: number }) {
   const depth = typeof frame.depth === "number" ? Math.max(1, Math.min(frame.depth, 16)) : 1;
   const failed = Boolean(frame.error) || frame.frame_success === false;
 
+  const destination = frame.to || frame.created_address;
   return (
-    <li className="trace-row" style={{ paddingLeft: `${(depth - 1) * 1.1}rem` }}>
-      <div className="trace-line">
-        <Badge tone={frameTone(frame)}>{frame.call_type ?? `call ${index}`}</Badge>
-        <span className="mono trace-path" title={frame.path ?? undefined}>
-          {frame.path ?? MISSING}
-        </span>
-        <span className="trace-addresses">
-          {frame.from ? <AddressLink address={frame.from} /> : <span className="muted">{MISSING}</span>}
-          <span className="arrow" aria-hidden="true">
-            →
+    <li className="trace-row" style={{ marginInlineStart: `min(${(depth - 1) * 1.05}rem, 12%)` }}>
+      <details open={index === 0}>
+        <summary>
+          <Icon name="down" size={15} />
+          <Badge tone={frameTone(frame)}>{frame.call_type ?? `Call ${index}`}</Badge>
+          <span className="mono trace-path">{frame.path ?? MISSING}</span>
+          <span className="mono trace-endpoint">
+            {frame.from ? truncateMiddle(frame.from, 6, 4) : MISSING}
+            {" → "}{destination ? truncateMiddle(destination, 6, 4) : MISSING}
           </span>
-          {frame.to ? <AddressLink address={frame.to} /> : <span className="muted">{MISSING}</span>}
-        </span>
-        <span className="mono trace-value">value {formatNative(frame.value)}</span>
-        <span className="trace-badges">
-          {failed ? (
-            <Badge tone="bad" title={frame.error ?? "The frame did not complete"}>
-              {frame.error ? `reverted: ${frame.error}` : "reverted"}
-            </Badge>
-          ) : null}
-          {frame.frame_success === true ? <Badge tone="ok">success</Badge> : null}
-          {frame.committed_effect === true ? <Badge tone="accent">committed effect</Badge> : null}
-          {frame.precompile === true ? <Badge tone="muted">precompile</Badge> : null}
-          {frame.top_level === true ? <Badge tone="neutral">top level</Badge> : null}
-        </span>
-      </div>
-      <div className="trace-meta">
-        {frame.created_address ? (
-          <span>
-            created <AddressLink address={frame.created_address} />
+          <span className="trace-badges">
+            {failed ? <Badge tone="bad" title={frame.error ?? undefined}>reverted</Badge> : null}
+            {!failed && frame.frame_success === true ? <Badge tone="ok">success</Badge> : null}
+            {frame.frame_success === true && frame.committed_effect === false ? (
+              <Badge tone="warn" title="The call succeeded, but a surrounding call reverted.">
+                effects rolled back
+              </Badge>
+            ) : null}
+            {frame.committed_effect === true ? <Badge tone="accent">committed effect</Badge> : null}
+            {frame.precompile === true ? <Badge tone="muted">precompile</Badge> : null}
+            {frame.top_level === true ? <Badge tone="neutral">top level</Badge> : null}
           </span>
-        ) : null}
-        <span className="mono">
-          gas {frame.gas ?? MISSING} · used {frame.gas_used ?? MISSING}
-        </span>
-        {frame.input && frame.input !== "0x" ? (
-          <span className="mono muted" title={frame.input}>
-            input {truncateMiddle(frame.input, 18, 8)}
-          </span>
-        ) : null}
-      </div>
+        </summary>
+        <FieldList>
+          <Field label="From"><AddressLink address={frame.from} full /></Field>
+          <Field label="To"><AddressLink address={frame.to} full /></Field>
+          {frame.created_address && <Field label="Created contract" wide><AddressLink address={frame.created_address} full /></Field>}
+          <Field label="Value"><span className="mono">{formatNative(frame.value)}</span></Field>
+          <Field label="Gas used / supplied">
+            <span className="mono">{formatIntegerString(frame.gas_used) ?? MISSING} / {formatIntegerString(frame.gas) ?? MISSING}</span>
+          </Field>
+          {frame.error && <Field label="Error" wide><span className="error-text">{frame.error}</span></Field>}
+          <Field label="Input" wide><pre className="raw-block raw-wrap">{frame.input ?? MISSING}</pre></Field>
+          <Field label="Output" wide><pre className="raw-block raw-wrap">{frame.output ?? MISSING}</pre></Field>
+        </FieldList>
+      </details>
     </li>
   );
 }
@@ -76,32 +73,23 @@ function FrameRow({ frame, index }: { frame: TraceFrame; index: number }) {
  * failed child is never mistaken for a successful transfer of value.
  */
 export function TraceTree({ trace }: { trace: TraceInfo | null | undefined }) {
-  if (!trace || (!trace.frames && !trace.supported)) {
+  const frames = trace?.frames ?? [];
+  if (!trace || frames.length === 0) {
+    const state = trace?.state ?? (trace?.supported === false ? "unsupported" : "unknown");
+    const title = {
+      pending: "Trace pending",
+      failed: "Trace collection failed",
+      unsupported: "Tracing unavailable",
+      unknown: "Trace unavailable",
+      collected: "No trace frames available",
+    }[state];
     return (
-      <p className="panel-note">
-        The backend returned no trace for this transaction. Internal calls may not be
-        indexed for it.
-      </p>
-    );
-  }
-
-  if (trace.supported === false) {
-    return (
-      <div className="state-box state-empty">
-        <p className="state-title">Internal calls unavailable</p>
-        <p className="state-body">
-          The node does not support transaction tracing, so internal calls cannot be
-          indexed. This is a node limitation, not missing frontend data.
-        </p>
-        {trace.note ? <p className="state-detail">{trace.note}</p> : null}
+      <div className="state-box state-empty" data-testid="trace-state">
+        <p className="state-title">{title ?? "Trace unavailable"}</p>
+        <p className="state-body">{trace?.note ?? "The indexer returned no frames for this transaction."}</p>
+        {state === "pending" ? <p className="state-detail">Refresh the page in a moment.</p> : null}
       </div>
     );
-  }
-
-  const frames = trace.frames ?? [];
-
-  if (frames.length === 0) {
-    return <p className="panel-note">The trace has no frames: this call did not enter another contract.</p>;
   }
 
   return (

@@ -1,9 +1,7 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_primitives::{keccak256, Address, B256, U256};
 use anyhow::Result;
-use explorer_core::config::Config;
 use explorer_core::db::{chain, ingest};
 use explorer_core::decode::proxy;
 use explorer_core::decode::signatures::selector_of;
@@ -25,11 +23,11 @@ struct Job {
 }
 
 pub async fn run(
-    cfg: Arc<Config>,
     pool: PgPool,
     rpc: RpcClient,
     instance_id: i64,
     worker: u32,
+    changes: watch::Sender<()>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let name = format!("token-{worker}");
@@ -40,10 +38,11 @@ pub async fn run(
         }
         match claim(&pool, instance_id, &name).await {
             Ok(Some(job)) => {
-                if let Err(e) = process(&cfg, &pool, &rpc, instance_id, &job).await {
+                if let Err(e) = process(&pool, &rpc, instance_id, &job).await {
                     tracing::warn!(job = job.id, error = %e, "token job failed");
                     let _ = fail(&pool, &job, &e.to_string()).await;
                 }
+                changes.send_replace(());
             }
             Ok(None) => {
                 tokio::select! {
@@ -64,32 +63,11 @@ pub async fn run(
 }
 
 async fn claim(pool: &PgPool, instance_id: i64, worker: &str) -> Result<Option<Job>> {
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query(
-        "SELECT id, block_number, block_hash, payload, attempts, max_attempts
-         FROM index_jobs
-         WHERE instance_id=$1 AND kind='token' AND status='pending' AND available_at <= now()
-         ORDER BY block_number, id LIMIT 1 FOR UPDATE SKIP LOCKED",
-    )
-    .bind(instance_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(row) = row else {
-        tx.commit().await?;
+    let Some(row) = super::jobs::claim(pool, instance_id, worker, "token").await? else {
         return Ok(None);
     };
-    let id: i64 = row.get("id");
-    sqlx::query(
-        "UPDATE index_jobs SET status='running', locked_by=$2, locked_at=now(), updated_at=now()
-         WHERE id=$1",
-    )
-    .bind(id)
-    .bind(worker)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
     Ok(Some(Job {
-        id,
+        id: row.get("id"),
         block_number: row.get("block_number"),
         block_hash: B256::from_slice(&row.get::<Vec<u8>, _>("block_hash")),
         payload: row.get("payload"),
@@ -133,7 +111,6 @@ async fn complete(pool: &PgPool, job_id: i64, note: Option<&str>) -> Result<()> 
 }
 
 async fn process(
-    cfg: &Config,
     pool: &PgPool,
     rpc: &RpcClient,
     instance_id: i64,
@@ -149,8 +126,8 @@ async fn process(
         return Ok(());
     };
 
-    let head = chain::active_instance(pool).await?;
-    let head_number = head.and_then(|i| i.head_number).unwrap_or(0) as u64;
+    let head = chain::load_instance(pool, instance_id).await?;
+    let head_number = head.head_number.unwrap_or(0) as u64;
 
     let code_value = rpc
         .call(
@@ -171,7 +148,14 @@ async fn process(
     }
 
     let code_hash = keccak256(&code);
+    // Do all RPC work before taking the source lock.
+    let info = tokens::detect(rpc, &address, head_number, code.len()).await;
+    let proxy_probe = detect_proxy(rpc, &address, &code, head_number).await?;
     let mut txdb = pool.begin().await?;
+    if !super::jobs::lock_source(&mut txdb, instance_id, job.block_number, &job.block_hash).await? {
+        txdb.rollback().await?;
+        return complete(pool, job.id, Some("source block no longer canonical")).await;
+    }
 
     ingest::upsert_address(&mut txdb, instance_id, &address, job.block_number as u64, Some(&code_hash))
         .await?;
@@ -199,20 +183,14 @@ async fn process(
     .execute(&mut *txdb)
     .await?;
 
-    txdb.commit().await?;
-
-    // Real metadata reads. Unknown values stay unknown.
-    let info = tokens::detect(rpc, &address, head_number, code.len()).await;
-
     // ERC-4337 EntryPoint shape: the UserOperationEvent topic and the
     // handleOps selector both appear in the runtime bytecode. This is a
     // candidate flag; a version is only claimed by a verified registry entry.
     let has_topic = code
         .windows(32)
         .any(|w| w == decode::TOPIC_USER_OPERATION.as_slice());
-    let has_handle_ops = code
-        .windows(4)
-        .any(|w| w == selector_of("handleOps((address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)[],address)"));
+    let handle_ops = selector_of("handleOps((address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)[],address)");
+    let has_handle_ops = has_topic && code.windows(4).any(|w| w == handle_ops);
     if has_topic && has_handle_ops {
         sqlx::query(
             "INSERT INTO contract_flags (instance_id, address, flag, detail, detected_block)
@@ -224,11 +202,10 @@ async fn process(
         .bind(address.as_slice())
         .bind(json!({"evidence": ["UserOperationEvent topic in bytecode", "handleOps selector in bytecode"]}))
         .bind(job.block_number)
-        .execute(pool)
+        .execute(&mut *txdb)
         .await?;
     }
 
-    let proxy_probe = detect_proxy(rpc, &address, &code, head_number).await?;
 
     if info.standard != Standard::Unknown || info.name.is_some() || info.symbol.is_some() {
         sqlx::query(
@@ -261,7 +238,7 @@ async fn process(
         .bind(&info.decimals_source)
         .bind(&info.confidence)
         .bind(job.block_number)
-        .execute(pool)
+        .execute(&mut *txdb)
         .await?;
 
         // If the shape shows a vault or wrapped native token, correct the
@@ -277,7 +254,7 @@ async fn process(
             .bind(instance_id)
             .bind(address.as_slice())
             .bind(info.standard.as_str())
-            .execute(pool)
+            .execute(&mut *txdb)
             .await?;
         }
 
@@ -293,7 +270,7 @@ async fn process(
             .bind(address.as_slice())
             .bind(json!({"evidence": ["deposit()", "withdraw(uint256)", "totalSupply()"]}))
             .bind(job.block_number)
-            .execute(pool)
+            .execute(&mut *txdb)
             .await?;
         }
     }
@@ -309,7 +286,7 @@ async fn process(
         .bind(probe.kind.as_str())
         .bind(probe.implementation.map(|a| a.as_slice().to_vec()))
         .bind(probe.beacon.map(|a| a.as_slice().to_vec()))
-        .execute(pool)
+        .execute(&mut *txdb)
         .await?;
 
         // Keep a history row per implementation identity; a change produces a
@@ -320,7 +297,7 @@ async fn process(
         )
         .bind(instance_id)
         .bind(address.as_slice())
-        .fetch_optional(pool)
+        .fetch_optional(&mut *txdb)
         .await?;
         let changed = match &existing {
             Some(row) => {
@@ -343,14 +320,17 @@ async fn process(
             .bind(job.block_number)
             .bind(probe.implementation.map(|a| a.as_slice().to_vec()))
             .bind(probe.beacon.map(|a| a.as_slice().to_vec()))
-            .execute(pool)
+            .execute(&mut *txdb)
             .await?;
         }
     }
 
-    let _ = cfg;
-    complete(pool, job.id, None).await?;
-    let _ = super::backfill::refresh_coverage(pool, instance_id).await;
+    sqlx::query("UPDATE index_jobs SET status='done', last_error=NULL, locked_by=NULL,
+                 locked_at=NULL, updated_at=now() WHERE id=$1")
+        .bind(job.id)
+        .execute(&mut *txdb)
+        .await?;
+    txdb.commit().await?;
     Ok(())
 }
 
