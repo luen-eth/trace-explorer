@@ -13,6 +13,8 @@ import {
   addressPath,
   blockPath,
   firstParam,
+  parseSearchScope,
+  type SearchScope,
   tokenPath,
   txPath,
   type SearchParams,
@@ -109,7 +111,9 @@ export default async function SearchPage({
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const query = (firstParam(params.q) ?? "").trim();
+  const scope = parseSearchScope(firstParam(params.scope));
+  const raw = (firstParam(params.q) ?? "").trim();
+  const query = /^#?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)$/.test(raw) ? raw.replace(/[# ,]/g, "") : raw;
 
   return (
     <>
@@ -126,12 +130,10 @@ export default async function SearchPage({
         }
         testId="page-title"
       />
-      <section className="panel" aria-label="Search again">
-        <SearchForm defaultValue={query} />
-      </section>
+      <SearchForm key={JSON.stringify([query, scope])} defaultValue={query} defaultScope={scope} />
       {query ? (
         <Suspense fallback={<DetailSkeleton rows={4} />}>
-          <SearchResults query={query} />
+          <SearchResults query={query} scope={scope} />
         </Suspense>
       ) : (
         <EmptyState title="No query" testId="search-empty-query">
@@ -142,7 +144,7 @@ export default async function SearchPage({
   );
 }
 
-async function SearchResults({ query }: { query: string }) {
+async function SearchResults({ query, scope }: { query: string; scope: SearchScope }) {
   const result = await search(query);
 
   if (!result.ok) {
@@ -159,12 +161,15 @@ async function SearchResults({ query }: { query: string }) {
   }
 
   const data: SearchResponse = result.data;
-  const results = data.results ?? [];
+  const results = (data.results ?? []).filter(
+    (item) => !scope || item.type === scope || (scope === "block" && item.type === "block_number"),
+  );
 
   if (results.length === 0) {
     return (
       <EmptyState title="Nothing matched this query" testId="search-empty">
-        The backend returned no result for <span className="mono">{query}</span>.
+        No indexed result for <span className="mono">{query}</span> in this category.
+        {scope && <> <Link href={`/search?q=${encodeURIComponent(query)}`}>Search all categories</Link></>}
       </EmptyState>
     );
   }

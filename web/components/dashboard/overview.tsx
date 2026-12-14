@@ -1,8 +1,8 @@
 import Link from "next/link";
 
-import { EstimateBadge, SupportBadge } from "@/components/badge";
+import { EstimateBadge } from "@/components/badge";
 import { CoverageBanners, CoverageSummaryLine } from "@/components/coverage-banner";
-import { ErrorState } from "@/components/error-state";
+import { NodeCapabilities } from "@/components/dashboard/node-capabilities";
 import { HashLink } from "@/components/hash-link";
 import { LiveHead } from "@/components/live-head";
 import { Field, FieldList, StatCard } from "@/components/stat-card";
@@ -20,7 +20,7 @@ function text(value: string | null | undefined): string {
 export async function DashboardLiveSummary() {
   const result = await getStatusCached();
   if (!result.ok) {
-    return <ErrorState error={result.error} testId="dashboard-error" />;
+    return <Link href="/status">Check network status</Link>;
   }
 
   const { head, indexed } = result.data;
@@ -48,8 +48,6 @@ export async function OverviewSection() {
   const indexed = status.indexed ?? {};
   const sync = status.sync ?? {};
   const stats = status.stats ?? {};
-  const capabilities = status.capabilities ?? {};
-  const queues = status.queues ?? {};
   const confirmation = status.confirmation ?? {};
 
   const headNumber = num(head.number);
@@ -59,6 +57,10 @@ export async function OverviewSection() {
 
   return (
     <div className="stack">
+      <div className="activity-heading">
+        <h2>Network details</h2>
+        <Link href="/status" className="activity-link">Indexer status →</Link>
+      </div>
       <section className="panel" aria-label="Chain identity" data-testid="chain-identity">
         <header className="panel-head">
           <h2 className="panel-title">Chain</h2>
@@ -168,59 +170,18 @@ export async function OverviewSection() {
         ) : null}
       </section>
 
-      <div className="grid-2">
+      <div className="grid-2 network-pair">
         <section className="panel" aria-label="Coverage" data-testid="coverage-summary">
           <header className="panel-head">
             <h2 className="panel-title">Data coverage</h2>
-            <span className="badge badge-neutral">
+            <span className="data-note">
               <CoverageSummaryLine entries={status.coverage} />
             </span>
           </header>
           <CoverageBanners entries={status.coverage} />
         </section>
 
-        <section className="panel" aria-label="Capabilities" data-testid="capabilities">
-          <header className="panel-head">
-            <h2 className="panel-title">Node capabilities</h2>
-            <Link href="/status" className="button">
-              Full status
-            </Link>
-          </header>
-          <div className="stat-grid">
-            <StatCard
-              label="Supported"
-              value={formatInt(num(capabilities.supported))}
-              tone="ok"
-            />
-            <StatCard
-              label="Unsupported"
-              value={formatInt(num(capabilities.unsupported))}
-              tone="bad"
-            />
-            <StatCard
-              label="Unknown"
-              value={formatInt(num(capabilities.unknown))}
-              tone="warn"
-            />
-          </div>
-          <ul className="capability-mini">
-            {(capabilities.items ?? []).slice(0, 4).map((item, index) => (
-              <li key={`${item.method ?? "method"}-${index}`}>
-                <span className="mono">{item.method ?? MISSING}</span>{" "}
-                <SupportBadge status={item.status} />
-              </li>
-            ))}
-          </ul>
-          <p className="panel-note">
-            RPC reachable: {queues.rpc_ok === true ? "yes" : queues.rpc_ok === false ? "no" : MISSING}
-            {" · "}jobs running {formatInt(num(queues.jobs_running))}
-            {" · "}pending {formatInt(num(queues.jobs_pending))}
-            {" · "}failed {formatInt(num(queues.jobs_failed))}
-          </p>
-          {queues.last_error ? (
-            <p className="panel-note error-text mono">{queues.last_error}</p>
-          ) : null}
-        </section>
+        <NodeCapabilities capabilities={status.capabilities} queues={status.queues} />
       </div>
     </div>
   );

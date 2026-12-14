@@ -269,7 +269,7 @@ async function BlockDetail({ id, action }: { id: string; action: string }) {
         </details>
       </section>
 
-      <section className="panel" aria-label="Block transactions">
+      <section id="transactions" className="panel" aria-label="Block transactions">
         <header className="panel-head">
           <h2 className="panel-title">
             Transactions <span className="count">{filtered.length}</span>

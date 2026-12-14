@@ -20,6 +20,11 @@ export function Badge({
   );
 }
 
+export function RpcBadge({ reachable }: { reachable: boolean | null | undefined }) {
+  if (typeof reachable !== "boolean") return null;
+  return <Badge tone={reachable ? "ok" : "bad"}>RPC {reachable ? "reachable" : "down"}</Badge>;
+}
+
 export function StatusBadge({ status }: { status: number | null | undefined }) {
   if (status === 1) return <Badge tone="ok">success</Badge>;
   if (status === 0) return <Badge tone="bad">failed</Badge>;

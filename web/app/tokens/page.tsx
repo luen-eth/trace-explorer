@@ -30,7 +30,7 @@ export default async function TokensPage({
     <>
       <PageHeading
         title="Tokens"
-        subtitle="Fungible and non-fungible tokens detected by the indexer. A null decimals value is shown as unknown: it is never assumed to be 18."
+        subtitle="Fungible tokens and NFT collections detected by the indexer."
         testId="page-title"
       />
       <Suspense fallback={<TableSkeleton rows={LIMIT} columns={7} label="Loading tokens" />}>

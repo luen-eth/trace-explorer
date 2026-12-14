@@ -40,7 +40,7 @@ export default async function TokenPage({ params, searchParams }: PageProps) {
   return (
     <>
       <PageHeading
-        title={`Token ${truncateMiddle(address, 8, 6)}`}
+        title="Token"
         testId="page-title"
         subtitle={
           <span className="inline-value">

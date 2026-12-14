@@ -104,6 +104,8 @@ export interface CapabilityItem {
 }
 
 export interface Capabilities {
+  probed?: Nullable<boolean>;
+  note?: Nullable<string>;
   supported?: Nullable<number>;
   unsupported?: Nullable<number>;
   unknown?: Nullable<number>;
@@ -361,6 +363,7 @@ export interface TraceFrame {
 }
 
 export interface TraceInfo {
+  state?: Nullable<"pending" | "failed" | "unsupported" | "unknown" | "collected">;
   complete?: Nullable<boolean>;
   note?: Nullable<string>;
   supported?: Nullable<boolean>;

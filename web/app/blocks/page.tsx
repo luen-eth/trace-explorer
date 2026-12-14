@@ -32,7 +32,7 @@ export default async function BlocksPage({
     <>
       <PageHeading
         title="Blocks"
-        subtitle="Canonical blocks in the index, newest first. Pagination uses the backend keyset cursor."
+        subtitle="Canonical blocks, newest first."
         testId="page-title"
       />
       <Suspense

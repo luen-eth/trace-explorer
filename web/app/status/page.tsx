@@ -1,9 +1,10 @@
 import { Suspense } from "react";
 
-import { EstimateBadge, SupportBadge } from "@/components/badge";
+import { EstimateBadge, RpcBadge, SupportBadge } from "@/components/badge";
 import { CoverageBanners } from "@/components/coverage-banner";
 import { ErrorState } from "@/components/error-state";
 import { HashLink } from "@/components/hash-link";
+import { LinkedSection } from "@/components/linked-section";
 import { PageHeading } from "@/components/page-heading";
 import { DetailSkeleton } from "@/components/skeleton";
 import { Field, FieldList, StatCard } from "@/components/stat-card";
@@ -23,7 +24,7 @@ export default function StatusPage() {
     <>
       <PageHeading
         title="Indexer status"
-        subtitle="What the indexer and its node can do right now. Unsupported features are real node limitations, not missing frontend work."
+        subtitle="Chain sync, index coverage and node capabilities."
         testId="page-title"
       />
       <Suspense fallback={<DetailSkeleton rows={10} />}>
@@ -100,17 +101,19 @@ async function StatusView() {
         </FieldList>
       </section>
 
-      <section className="panel" aria-label="Capabilities" data-testid="status-capabilities">
+      <LinkedSection id="node-capabilities" className="panel" aria-label="Capabilities" data-testid="status-capabilities">
         <header className="panel-head">
           <h2 className="panel-title">Node capabilities</h2>
-          <span className="badge badge-neutral">
-            {formatInt(capabilities.supported ?? null)} supported ·{" "}
-            {formatInt(capabilities.unsupported ?? null)} unsupported ·{" "}
-            {formatInt(capabilities.unknown ?? null)} unknown
-          </span>
+          {items.length > 0 && (
+            <span className="data-note">
+              {formatInt(capabilities.supported)} supported ·{" "}
+              {formatInt(capabilities.unsupported)} unsupported ·{" "}
+              {formatInt(capabilities.unknown)} unknown
+            </span>
+          )}
         </header>
         {items.length === 0 ? (
-          <p className="panel-note">No capability has been probed yet.</p>
+          <p className="panel-note">{capabilities.note || "No capability checks reported yet."}</p>
         ) : (
           <DataTable
             caption="Probed node capabilities"
@@ -125,12 +128,12 @@ async function StatusView() {
             {items.map((item, index) => (
               <tr key={`${item.method ?? "method"}-${index}`}>
                 <td className="mono">{item.method ?? MISSING}</td>
-                <td className="mono">{item.variant ?? MISSING}</td>
+                <td className="mono">{item.variant || MISSING}</td>
                 <td>
                   <SupportBadge status={item.status} />
                 </td>
-                <td>{item.detail ?? <span className="muted">—</span>}</td>
-                <td className="mono">{item.probed_at ?? MISSING}</td>
+                <td className="cap-detail">{item.detail || <span className="muted">—</span>}</td>
+                <td className="mono">{formatTimestamp(null, item.probed_at)}</td>
               </tr>
             ))}
           </DataTable>
@@ -139,7 +142,7 @@ async function StatusView() {
           An unsupported capability means the node does not implement it. The explorer does
           not show substitute data for it.
         </p>
-      </section>
+      </LinkedSection>
 
       <section className="panel" aria-label="Coverage" data-testid="status-coverage">
         <header className="panel-head">
@@ -152,9 +155,7 @@ async function StatusView() {
         <section className="panel" aria-label="Queues">
           <header className="panel-head">
             <h2 className="panel-title">Queues</h2>
-            <span className={queues.rpc_ok === true ? "badge badge-ok" : "badge badge-bad"}>
-              RPC {queues.rpc_ok === true ? "reachable" : queues.rpc_ok === false ? "down" : "unknown"}
-            </span>
+            <RpcBadge reachable={queues.rpc_ok} />
           </header>
           <FieldList>
             <Field label="Jobs pending">

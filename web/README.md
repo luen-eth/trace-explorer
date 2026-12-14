@@ -5,6 +5,20 @@ chain value is fetched **server-side** by `lib/api.ts` from `BACKEND_URL`
 (default `http://backend:8080`); the browser only talks to this Next.js server,
 including through the streaming proxy at `app/api/v1/[...path]/route.ts`.
 
+## Interface
+
+The dashboard uses the configured chain identity. Ethereum mainnet shows
+“Ethereum Explorer” and other networks show “EVM Explorer”. The network menu
+links to indexer status. Press `/` to focus search, or filter results by entity
+type. The theme follows the system until the visitor sets a preference.
+
+Gas usage, block intervals, transaction counts and base fees come from up to
+24 canonical blocks. The transaction total is marked when estimated. A single
+request-scoped block list feeds both charts and the six most recent blocks.
+Live updates use the existing event stream and status polling. Pause suspends
+both until resumed. Icons, the landscape and Geist fonts are served locally.
+The UI requires no external market data or Higgsfield account.
+
 ## Development
 
 ```bash
@@ -45,8 +59,8 @@ saw instead.
   conversion. Wei and token amounts are never converted through `Number()`.
 - `lib/routes.ts` — link builders, `?tab=` helpers and the cursor trail used by
   keyset pagination.
-- `components/` — server components by default; only the copy button, time-ago,
-  live head, nav highlight and error retry are client components.
+- `components/` — server components by default; the header, search, theme, live
+  head, navigation, time, copy and retry controls use client components.
 - `app/globals.css` — hand-written CSS (no framework), split into
   `app/styles/*.css` partials imported in order: design tokens and reset, page
   chrome, layout primitives, tables, explicit states, live/coverage/trace views.

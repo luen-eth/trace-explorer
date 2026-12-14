@@ -36,7 +36,7 @@ export default async function ContractPage({ params }: PageProps) {
   return (
     <>
       <PageHeading
-        title={`Contract ${truncateMiddle(address, 8, 6)}`}
+        title="Contract"
         testId="page-title"
         subtitle={
           <span className="inline-value">

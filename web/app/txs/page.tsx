@@ -33,7 +33,7 @@ export default async function TransactionsPage({
     <>
       <PageHeading
         title="Transactions"
-        subtitle="Canonical transactions in the index, newest first. The cursor is the opaque <block>:<tx index> keyset from the backend."
+        subtitle="Indexed transactions, newest first."
         testId="page-title"
       />
       <Suspense fallback={<TableSkeleton rows={LIMIT} columns={7} label="Loading transactions" />}>

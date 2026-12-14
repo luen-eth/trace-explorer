@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
-import { MISSING, formatInt } from "@/lib/format";
+import { Icon } from "./icon";
+
+import { formatInt } from "@/lib/format";
 import { blockPath } from "@/lib/routes";
-import { truncateMiddle } from "@/lib/units";
 
 type LiveMode = "connecting" | "live" | "polling";
 
@@ -27,7 +29,7 @@ function readString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-/** Narrow an `event: head` payload: `{"number":..,"hash":"0x..","timestamp":..}`. */
+/** Narrow an `event: head` payload: `{"number":..,"hash":"0x.."}`. */
 function readHeadEvent(raw: string): { number: number | null; hash: string | null } | null {
   let parsed: unknown;
   try {
@@ -37,17 +39,6 @@ function readHeadEvent(raw: string): { number: number | null; hash: string | nul
   }
   if (!isRecord(parsed)) return null;
   return { number: readNumber(parsed.number), hash: readString(parsed.hash) };
-}
-
-function readReorgEvent(raw: string): number | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    return null;
-  }
-  if (!isRecord(parsed)) return null;
-  return readNumber(parsed.removed_from);
 }
 
 /**
@@ -64,17 +55,34 @@ export function LiveHead({
   initialHash: string | null;
   initialIndexed: number | null;
 }) {
+  const router = useRouter();
+  const [paused, setPaused] = useState(false);
   const [state, setState] = useState<HeadState>({
     number: initialHead,
     hash: initialHash,
     indexed: initialIndexed,
   });
   const [mode, setMode] = useState<LiveMode>("connecting");
-  const [reorgFrom, setReorgFrom] = useState<number | null>(null);
+
+  // Coalesce backfills and bursts of block events into a single server refresh.
+  const lastRefresh = useRef(0);
+  const [reorgCount, setReorgCount] = useState(0);
+  const lastReorg = useRef(0);
+  useEffect(() => {
+    if (paused || (state.indexed === initialIndexed && lastReorg.current === reorgCount)) return;
+    const wait = Math.max(0, lastRefresh.current + 8000 - Date.now());
+    const timer = window.setTimeout(() => {
+      lastRefresh.current = Date.now();
+      lastReorg.current = reorgCount;
+      router.refresh();
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [paused, initialIndexed, state.indexed, reorgCount, router]);
 
   useEffect(() => {
+    if (paused) return;
     let disposed = false;
-    const source = new EventSource("/api/v1/events");
+    const source = typeof EventSource === "function" ? new EventSource("/api/v1/events") : null;
 
     async function resync() {
       try {
@@ -84,24 +92,24 @@ export function LiveHead({
         if (disposed || !isRecord(payload)) return;
         const head = isRecord(payload.head) ? payload.head : null;
         const indexed = isRecord(payload.indexed) ? payload.indexed : null;
-        setState((current) => ({
-          number: readNumber(head?.number) ?? current.number,
-          hash: readString(head?.hash) ?? current.hash,
-          indexed: readNumber(indexed?.number) ?? current.indexed,
-        }));
+        setState({
+          number: readNumber(head?.number),
+          hash: readString(head?.hash),
+          indexed: readNumber(indexed?.number),
+        });
       } catch {
         // The poll simply tries again; the page itself renders the backend error.
       }
     }
 
-    source.addEventListener("open", () => {
+    source?.addEventListener("open", () => {
       if (disposed) return;
       setMode("live");
       // On every (re)connect the stream is best-effort: re-read status.
       void resync();
     });
 
-    source.addEventListener("head", (event) => {
+    source?.addEventListener("head", (event) => {
       if (disposed) return;
       const head = readHeadEvent(event.data);
       if (!head) return;
@@ -112,33 +120,29 @@ export function LiveHead({
       }));
     });
 
-    source.addEventListener("block", (event) => {
+    source?.addEventListener("block", (event) => {
       if (disposed) return;
       const block = readHeadEvent(event.data);
       if (!block || block.number === null) return;
-      setState((current) =>
-        current.number !== null && block.number !== null && block.number <= current.number
-          ? current
-          : { number: block.number, hash: block.hash ?? current.hash, indexed: current.indexed },
-      );
+      setState((current) => ({ ...current, indexed: block.number }));
     });
 
-    source.addEventListener("reorg", (event) => {
+    source?.addEventListener("reorg", () => {
       if (disposed) return;
-      setReorgFrom(readReorgEvent(event.data));
-      void resync();
+      setReorgCount((count) => count + 1);
     });
 
-    source.addEventListener("status", () => {
+    source?.addEventListener("status", () => {
       if (disposed) return;
       void resync();
     });
 
-    source.addEventListener("error", () => {
+    source?.addEventListener("error", () => {
       if (disposed) return;
       setMode("polling");
     });
 
+    if (!source) { setMode("polling"); void resync(); }
     const interval = window.setInterval(() => {
       void resync();
     }, 10_000);
@@ -146,52 +150,36 @@ export function LiveHead({
     return () => {
       disposed = true;
       window.clearInterval(interval);
-      source.close();
+      source?.close();
     };
-  }, []);
+  }, [paused]);
 
   const lag =
     state.number !== null && state.indexed !== null ? Math.max(0, state.number - state.indexed) : null;
 
-  const modeLabel =
-    mode === "live" ? "live stream" : mode === "polling" ? "polling every 10s" : "connecting";
+  const modeLabel = paused ? "Paused" : mode === "live" ? "Live" : mode === "polling" ? "Polling" : "Connecting";
+  const detail = paused ? "Updates paused" : mode === "live" ? "live stream" : mode === "polling" ? "polling every 10s" : "connecting";
 
   return (
-    <section className="live-head" data-testid="live-head" aria-label="Chain head">
-      <div className="live-status">
-        <span className={mode === "live" ? "dot dot-live" : "dot"} aria-hidden="true" />
-        <span aria-live="polite" className="live-mode">
-          head updates: {modeLabel}
-        </span>
+    <div className="live-head" data-testid="live-head">
+      <button className="live-status" type="button" aria-label={paused ? "Resume updates" : "Pause updates"}
+        title={paused ? "Resume updates" : "Pause updates"} onClick={() => {
+          setMode("connecting");
+          setPaused(!paused);
+        }}>
+        <span className={!paused && mode === "live" ? "dot dot-live" : "dot"} />
+        {modeLabel}
+        <Icon name={paused ? "play" : "pause"} size={14} />
+      </button>
+      <span className="visually-hidden" role="status">{detail}</span>
+      <div className="live-summary">
+        <span>Head block {state.hash ? (
+          <Link href={blockPath(state.hash)} title={state.hash}>{formatInt(state.number)}</Link>
+        ) : formatInt(state.number)}</span>
+        <span>Indexed block {formatInt(state.indexed)}</span>
+        <Link href="/status">{lag == null ? "Status" : lag === 0 ? "Synced" : `${formatInt(lag)} behind`}</Link>
       </div>
-      <div className="live-grid">
-        <div>
-          <p className="live-label">Head block (node)</p>
-          <p className="live-value mono">{formatInt(state.number)}</p>
-          <p className="live-hash">
-            {state.hash ? (
-              <Link href={blockPath(state.hash)} title={state.hash} className="mono link">
-                {truncateMiddle(state.hash, 14, 8)}
-              </Link>
-            ) : (
-              <span className="muted">{MISSING}</span>
-            )}
-          </p>
-        </div>
-        <div>
-          <p className="live-label">Indexed block</p>
-          <p className="live-value mono">{formatInt(state.indexed)}</p>
-        </div>
-        <div>
-          <p className="live-label">Head − indexed</p>
-          <p className="live-value mono">{formatInt(lag)}</p>
-        </div>
-      </div>
-      {reorgFrom !== null ? (
-        <p className="live-reorg" role="status">
-          Reorg reported by the indexer: blocks from {formatInt(reorgFrom)} were replaced.
-        </p>
-      ) : null}
-    </section>
+      {reorgCount > 0 && <p className="live-reorg" role="status">The indexer observed a chain reorganization during this session.</p>}
+    </div>
   );
 }

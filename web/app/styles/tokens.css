@@ -1,55 +1,57 @@
-/* Trace Explorer — hand-written CSS, no framework.
-   Light and dark themes come from prefers-color-scheme. The layout works from
-   360px up: tables scroll inside their own region, panels stack. */
-
+/* Shared palette for the dashboard, lists, account and transaction views. */
 :root {
-  color-scheme: light dark;
-
-  --bg: #f3f6fa;
-  --surface: #ffffff;
-  --surface-2: #f0f4f9;
-  --border: #dce4ed;
-  --border-strong: #b8c7d8;
-  --text: #142238;
-  --text-muted: #506178;
-  --accent: #1456bb;
-  --accent-soft: #e8f1ff;
-  --accent-contrast: #ffffff;
-  --ok: #0a6558;
-  --ok-soft: #dff4ee;
+  color-scheme: light;
+  --bg: #f6f9f8;
+  --surface: #fff;
+  --surface-2: #f5f9f7;
+  --border: #dfe8e4;
+  --border-strong: #bed1c9;
+  --text: #11251f;
+  --text-muted: #546961;
+  --accent: #087759;
+  --accent-soft: #def5ec;
+  --accent-contrast: #fff;
+  --graph: #10966d;
+  --ok: #09634e;
+  --ok-soft: #e2f6ee;
   --warn: #7c4a00;
   --warn-soft: #fbf0d9;
-  --bad: #9c1b1b;
+  --bad: #a03942;
   --bad-soft: #fce9e9;
-
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --radius: 14px;
-  --radius-sm: 8px;
-  --shadow: 0 2px 6px rgb(20 34 56 / 5%);
+  --ink: var(--text);
+  --sub: var(--text-muted);
+  --panel: var(--surface);
+  --line: var(--border);
+  --wash: var(--accent-soft);
+  --error: var(--bad);
+  --font-sans: var(--font-geist-sans, system-ui), Arial, sans-serif;
+  --font-mono: var(--font-geist-mono, ui-monospace), Menlo, monospace;
+  --radius: 15px;
+  --radius-sm: 9px;
+  --shadow: 0 2px 7px #17352604, 0 1px 2px #17352603;
   --shell: 1320px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1321;
-    --surface: #121e2f;
-    --surface-2: #18263a;
-    --border: #27384e;
-    --border-strong: #405674;
-    --text: #ecf3ff;
-    --text-muted: #a6b8ce;
-    --accent: #88bdff;
-    --accent-soft: #1b3455;
-    --accent-contrast: #0b1321;
-    --ok: #4adebd;
-    --ok-soft: #102a26;
-    --warn: #f4bb52;
-    --warn-soft: #2b2113;
-    --bad: #ff8f8f;
-    --bad-soft: #2c1618;
-    --shadow: 0 1px 2px rgb(0 0 0 / 45%);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #122522;
+  --surface: #1b322e;
+  --surface-2: #203b35;
+  --border: #335049;
+  --border-strong: #52746c;
+  --text: #f4fbf9;
+  --text-muted: #afc3bd;
+  --accent: #96dfc4;
+  --accent-soft: #284c42;
+  --accent-contrast: #122522;
+  --graph: #60c79f;
+  --ok: #7ee5c5;
+  --ok-soft: #143c34;
+  --warn: #ffca72;
+  --warn-soft: #392e1c;
+  --bad: #ffadaf;
+  --bad-soft: #482b2b;
+  --shadow: 0 1px 2px rgb(0 0 0 / 14%);
 }
 
 *,
@@ -65,7 +67,9 @@ html {
 
 body {
   margin: 0;
-  min-height: 100vh;
+  letter-spacing: -.015em;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -114,6 +118,7 @@ pre,
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   font-variant-ligatures: none;
+  letter-spacing: -.035em;
 }
 
 .muted {
@@ -130,11 +135,15 @@ pre,
 }
 
 .shell {
-  width: 100%;
-  max-width: var(--shell);
+  width: min(90%, var(--shell));
   margin-inline: auto;
-  padding-inline: clamp(0.75rem, 3vw, 1.5rem);
 }
+@media (max-width: 1320px) { .shell { width: 93%; } }
+@media (max-width: 730px) { .shell { width: 92%; } }
+:is(button, input, select) { font: inherit; color: inherit; letter-spacing: inherit; }
+:is(button, select, summary) { cursor: pointer; }
+svg { flex-shrink: 0; vertical-align: middle; }
+:target { scroll-margin-top: 16px; }
 
 .visually-hidden {
   position: absolute;

@@ -3,45 +3,34 @@ import type { CoverageEntry } from "@/lib/types";
 
 import { SupportBadge } from "./badge";
 import { EmptyState } from "./empty-state";
+import { Icon } from "./icon";
 
 function describe(entry: CoverageEntry): string {
-  const kind = entry.kind ?? "unknown";
-  const complete =
-    typeof entry.complete_through === "number"
-      ? `complete through block ${entry.complete_through.toLocaleString("en-US")}`
-      : "no complete range reported";
-
-  const parts = [`${kind} coverage: ${complete}`];
-  if (typeof entry.pending === "number") parts.push(`${entry.pending.toLocaleString("en-US")} pending`);
-  if (typeof entry.failed === "number" && entry.failed > 0) {
-    parts.push(`${entry.failed.toLocaleString("en-US")} failed`);
+  const through = entry.complete_through;
+  const parts = [typeof through === "number" ? `Through block ${formatInt(through)}` : "No complete range"];
+  if (typeof entry.as_of_block === "number" && entry.as_of_block !== through) {
+    parts.push(`as of block ${formatInt(entry.as_of_block)}`);
   }
-  return parts.join("; ");
+  if (typeof entry.pending === "number") parts.push(`${formatInt(entry.pending)} pending`);
+  if (entry.failed) parts.push(`${formatInt(entry.failed)} failed`);
+  return parts.join(" · ");
 }
 
-function toneFor(entry: CoverageEntry): "coverage-ok" | "coverage-warn" | "coverage-bad" {
-  if (entry.supported === "unsupported") return "coverage-bad";
-  if ((entry.failed ?? 0) > 0 || (entry.pending ?? 0) > 0) return "coverage-warn";
-  return "coverage-ok";
-}
-
-/** One data-coverage banner: which section is incomplete and by how much. */
 export function CoverageBanner({ entry }: { entry: CoverageEntry }) {
+  const kind = entry.kind || "unknown";
+  const icon = kind === "metadata" || kind === "token" || kind === "trace" ? kind : "blocks";
   return (
-    <li className={`coverage-banner ${toneFor(entry)}`}>
-      <span className="coverage-text">{describe(entry)}</span>
-      <span className="coverage-tags">
-        <SupportBadge status={entry.supported} />
-        {typeof entry.as_of_block === "number" ? (
-          <span className="coverage-asof">as of block {formatInt(entry.as_of_block)}</span>
-        ) : null}
-      </span>
-      {entry.detail ? <span className="coverage-detail">{entry.detail}</span> : null}
-      {entry.supported === "unsupported" ? (
-        <span className="coverage-detail">
-          This section is a real node limitation for this chain, not missing frontend data.
-        </span>
-      ) : null}
+    <li className="coverage-banner">
+      <span className="coverage-icon"><Icon name={icon} size={19} /></span>
+      <div>
+        <p className="coverage-kind">{kind}</p>
+        <p className={entry.failed ? "error-text" : "muted"}>{describe(entry)}</p>
+      </div>
+      <SupportBadge status={entry.supported} />
+      {entry.detail && <p className="coverage-detail">{entry.detail}</p>}
+      {entry.supported === "unsupported" && (
+        <p className="coverage-detail">The node does not support this data kind on this chain.</p>
+      )}
     </li>
   );
 }
@@ -82,7 +71,7 @@ export function CoverageSummaryLine({
   const complete = entries.length - incomplete.length;
   return (
     <span>
-      {complete}/{entries.length} data kinds complete
+      {complete}/{entries.length} complete
     </span>
   );
 }
