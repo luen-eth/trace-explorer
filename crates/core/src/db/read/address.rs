@@ -58,22 +58,38 @@ pub async fn token_hints(
     Ok(hints)
 }
 
+// Queue state describes one transaction. Capability describes the whole
+// instance and cannot be inferred from a single failed collection attempt.
+fn missing_trace(job: Option<&str>, coverage: Option<&str>, detail: Option<&str>) -> Value {
+    let supported = match coverage {
+        Some("supported") => Some(true),
+        Some("unsupported") => Some(false),
+        _ => None,
+    };
+    let (state, note) = match job {
+        Some("pending" | "running") => ("pending", "Trace collection is queued or in progress."),
+        Some("failed") => ("failed", "Trace collection failed for this transaction."),
+        _ if supported == Some(false) => (
+            "unsupported",
+            detail.unwrap_or("Trace collection is unavailable for this network."),
+        ),
+        _ => ("unknown", "No trace is available for this transaction."),
+    };
+    json!({
+        "supported": supported,
+        "state": state,
+        "complete": false,
+        "note": note,
+        "frames": [],
+    })
+}
+
 pub async fn load_trace(
     pool: &PgPool,
     instance_id: i64,
     tx_hash: &B256,
     block_hash: &B256,
 ) -> Result<Value> {
-    let cov = sqlx::query(
-        "SELECT status FROM index_jobs
-         WHERE instance_id=$1 AND kind='trace' AND tx_hash=$2 AND block_hash=$3
-         ORDER BY updated_at DESC LIMIT 1",
-    )
-    .bind(instance_id)
-    .bind(tx_hash.as_slice())
-    .bind(block_hash.as_slice())
-    .fetch_optional(pool)
-    .await?;
     let rows = sqlx::query(
         "SELECT path, parent_path, depth, order_index, call_type, from_addr, to_addr, code_address,
                 value, input, output, gas, gas_used, error, reverted, frame_success,
@@ -88,23 +104,22 @@ pub async fn load_trace(
     .await?;
 
     if rows.is_empty() {
-        let job_status: Option<String> = cov.map(|r| r.get::<String, _>("status"));
-        let supported = match job_status.as_deref() {
-            Some("failed") => "unsupported",
-            Some(_) => "pending",
-            None => "unknown",
-        };
-        return Ok(json!({
-            "supported": supported == "unsupported",
-            "state": supported,
-            "complete": false,
-            "note": match supported {
-                "unsupported" => "trace collection failed for this transaction",
-                "pending" => "trace not collected yet",
-                _ => "trace was never collected for this transaction",
-            },
-            "frames": [],
-        }));
+        // Always return one row, even before the first coverage refresh.
+        let (job, coverage, detail): (Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT (SELECT status FROM index_jobs
+                         WHERE instance_id=$1 AND kind='trace' AND tx_hash=$2 AND block_hash=$3
+                         ORDER BY updated_at DESC, id DESC LIMIT 1),
+                        c.supported, c.detail
+                 FROM (VALUES ($1::bigint)) AS i(instance_id)
+                 LEFT JOIN enrichment_coverage c ON c.instance_id=i.instance_id AND c.kind='trace'",
+            )
+            .bind(instance_id)
+            .bind(tx_hash.as_slice())
+            .bind(block_hash.as_slice())
+            .fetch_one(pool)
+            .await?;
+        return Ok(missing_trace(job.as_deref(), coverage.as_deref(), detail.as_deref()));
     }
 
     let frames: Vec<Value> = rows
@@ -635,4 +650,38 @@ async fn nft_holdings(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::missing_trace;
+
+    #[test]
+    fn queue_status_does_not_decide_trace_support() {
+        for (job, expected) in [
+            ("pending", "pending"),
+            ("running", "pending"),
+            ("failed", "failed"),
+        ] {
+            let trace = missing_trace(Some(job), Some("supported"), None);
+            assert_eq!(trace["state"], expected);
+            assert_eq!(trace["supported"], true);
+            assert_eq!(trace["complete"], false);
+            assert!(trace["frames"].as_array().unwrap().is_empty());
+            assert!(missing_trace(Some(job), None, None)["supported"].is_null());
+        }
+    }
+
+    #[test]
+    fn missing_or_finished_job_does_not_imply_an_empty_call_tree() {
+        for job in [None, Some("done")] {
+            let trace = missing_trace(job, None, None);
+            assert_eq!(trace["state"], "unknown");
+            assert!(trace["supported"].is_null());
+            let disabled = missing_trace(job, Some("unsupported"), Some("Tracing disabled"));
+            assert_eq!(disabled["state"], "unsupported");
+            assert_eq!(disabled["supported"], false);
+            assert_eq!(disabled["note"], "Tracing disabled");
+        }
+    }
 }

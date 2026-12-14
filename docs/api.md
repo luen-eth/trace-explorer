@@ -17,6 +17,14 @@ Conventions:
 * Every list is keyset paginated: `limit` (1..100, default 25) and an opaque
   `cursor` from the previous response.
 
+Pass `next_cursor` unchanged to the same endpoint and keep the same filters.
+Token and address transfer pages use `block:log:batch` so one ERC-1155 log
+can span several pages. The transfer CSV header `x-export-next-cursor` uses
+the same key. Internal calls use `block:trace-id`, contracts use
+`creation-block:address`, and token listings use `address:standard`.
+Legacy transfer and contract cursors resume after the entire log or block.
+Legacy token cursors identify the first unseen address and resume there.
+
 ## GET /api/v1/status
 
 ```json
@@ -113,7 +121,7 @@ canonical occurrence is returned; `occurrences` lists every block.
                          "sender": "0x…", "paymaster": null, "nonce": "0",
                          "success": true, "actual_gas_cost": "…",
                          "actual_gas_used": "…"}]}],
- "trace": {"complete": true, "note": null, "supported": true,
+ "trace": {"state": "collected", "complete": true, "note": null, "supported": true,
            "frames": [{"path": "root", "parent_path": null, "depth": 1,
              "call_type": "CALL", "from": "0x…", "to": "0x…",
              "value": "0", "input": "0x…", "output": "0x…",
@@ -124,6 +132,22 @@ canonical occurrence is returned; `occurrences` lists every block.
                       "from": null, "to": "0x…", "amount": "1",
                       "token_id": "1", "batch_index": 0}]}
 ```
+
+Use `trace.state` to decide how to display internal calls.
+
+| State | Meaning |
+| --- | --- |
+| `collected` | Frames are available. The first frame is the outer transaction. Check `complete` before counting internal calls. |
+| `pending` | Collection is queued or running. |
+| `failed` | Collection failed for this transaction. |
+| `unsupported` | Tracing is unavailable for this instance. The `note` can explain a configuration setting or a node limitation. |
+| `unknown` | No frames or current collection result are available. |
+
+Only a collected trace has frames. An empty `frames` array cannot establish
+whether an internal call occurred. `supported` is true for collected traces.
+Otherwise it reflects the instance's trace coverage and is null when unknown.
+A successful frame with `committed_effect: false` ran before an enclosing
+call reverted, so its effects were rolled back.
 
 A log's `user_ops` appears only when that log is a `UserOperationEvent`
 emitted by a registered entry point — an event with the same shape from any
@@ -308,10 +332,13 @@ the proxy's own source, and an unverified implementation yields `abi: null`.
 
 `GET /api/v1/events` is a `text/event-stream`:
 
-* `event: head` — `{"number":..,"hash":"0x..","timestamp":..}`
-* `event: block` — a block summary (new canonical block)
-* `event: reorg` — `{"removed_from":n,"new_head":"0x.."}`
-* `event: status` — small status delta (queue depth, coverage)
+* `event: head` — node tip, `{"number":123,"hash":"0x…"}`
+* `event: block` — indexed checkpoint, `{"number":121,"hash":"0x…"}`
+* `event: reorg` — lower or replaced checkpoint, `{"number":121,"hash":"0x…","new_head":"0x…"}`
+* `event: status` — `{"head_number":123,"indexed_number":121}`
 
-The stream sends a `: ping` comment every 15s. On reconnect the client must
-re-read `/api/v1/status` to resynchronise; events are best-effort.
+The watcher samples once per second. A fork that advances past the last
+sample can escape detection by the stream. The first replaced height is
+unknown. Read the indexed chain for authoritative history. The stream
+sends a `: ping` comment every 15 seconds. On reconnect, read
+`/api/v1/status` to resynchronise.

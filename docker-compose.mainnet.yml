@@ -6,7 +6,7 @@ name: ethereum-mainnet-explorer
 #
 # It indexes blocks START_BLOCK..END_BLOCK. The default range stops at block
 # 100000 so the demo reaches it in minutes instead of a multi-hour backfill
-# from genesis; `START_BLOCK=0` with no END_BLOCK is the full history run.
+# from genesis; `START_BLOCK=0` with an explicitly empty END_BLOCK is the full history run.
 
 x-rust: &rust
   build:
@@ -20,7 +20,7 @@ x-rust: &rust
     RPC_HTTP_URL: ${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}
     CHAIN_LABEL: ethereum-mainnet
     START_BLOCK: ${START_BLOCK:-99000}
-    END_BLOCK: ${END_BLOCK:-100000}
+    END_BLOCK: "${END_BLOCK-100000}"
     CONFIRMATIONS: ${CONFIRMATIONS:-0}
     POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-1500}
     FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}
@@ -70,6 +70,8 @@ services:
       API_BIND: 0.0.0.0
       API_PORT: 8080
       CHAIN_LABEL: ethereum-mainnet
+      START_BLOCK: ${START_BLOCK:-99000}
+      END_BLOCK: "${END_BLOCK-100000}"
       RPC_TIMEOUT_MS: ${RPC_TIMEOUT_MS:-30000}
       RPC_RETRIES: ${RPC_RETRIES:-6}
     ports:
@@ -95,7 +97,7 @@ services:
       RPC_HTTP_URL: ${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}
       CHAIN_LABEL: ethereum-mainnet
       START_BLOCK: ${START_BLOCK:-99000}
-      END_BLOCK: ${END_BLOCK:-100000}
+      END_BLOCK: "${END_BLOCK-100000}"
       CONFIRMATIONS: ${CONFIRMATIONS:-0}
       POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-1500}
       FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-8}

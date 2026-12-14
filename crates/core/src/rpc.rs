@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use tokio::sync::Semaphore;
 
 use crate::config::Config;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum RpcError {
     #[error("transport error: {0}")]
     Transport(String),
@@ -73,6 +74,52 @@ fn classify_error(obj: &Value) -> RpcError {
     err
 }
 
+fn response_id(item: &Value) -> Result<u64, RpcError> {
+    item.get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| RpcError::Malformed("missing or invalid RPC response id".into()))
+}
+
+fn response_result(mut item: Value) -> Result<Value, RpcError> {
+    if let Some(err) = item.get("error") {
+        return Err(classify_error(err));
+    }
+    // Move large payloads, especially structLogs, out of the envelope.
+    item.get_mut("result")
+        .map(Value::take)
+        .ok_or_else(|| RpcError::Malformed("RPC response has no result field".into()))
+}
+
+/// JSON-RPC permits a batch to arrive in any order. Concurrent calls share
+/// the ID counter, so a batch's IDs need not be consecutive.
+fn ordered_results(ids: &[u64], response: Value) -> Result<Vec<Result<Value, RpcError>>, RpcError> {
+    let Value::Array(items) = response else {
+        return Err(RpcError::Malformed("batch: response is not an array".into()));
+    };
+    if items.len() != ids.len() {
+        return Err(RpcError::Malformed(format!(
+            "batch: expected {} responses, got {}",
+            ids.len(),
+            items.len()
+        )));
+    }
+    let mut by_id = HashMap::with_capacity(ids.len());
+    for item in items {
+        let id = response_id(&item)?;
+        if by_id.insert(id, item).is_some() {
+            return Err(RpcError::Malformed(format!("batch: duplicate id {id}")));
+        }
+    }
+    ids.iter()
+        .map(|id| {
+            let item = by_id.remove(id).ok_or_else(|| {
+                RpcError::Malformed(format!("batch: missing response for id {id}"))
+            })?;
+            Ok(response_result(item))
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct RpcClient {
     http: reqwest::Client,
@@ -81,6 +128,7 @@ pub struct RpcClient {
     batch_size: usize,
     semaphore: Arc<Semaphore>,
     trace_semaphore: Arc<Semaphore>,
+    trace_timeout: Duration,
     next_id: Arc<AtomicU64>,
 }
 
@@ -98,6 +146,7 @@ impl RpcClient {
             batch_size: cfg.rpc_batch_size,
             semaphore: Arc::new(Semaphore::new(cfg.fetch_concurrency.max(1))),
             trace_semaphore: Arc::new(Semaphore::new(cfg.trace_concurrency.max(1))),
+            trace_timeout: cfg.trace_timeout,
             next_id: Arc::new(AtomicU64::new(1)),
         })
     }
@@ -120,7 +169,7 @@ impl RpcClient {
                 .acquire()
                 .await
                 .map_err(|e| RpcError::Transport(format!("semaphore closed: {e}")))?;
-            let res = self.call_once(method, params.clone()).await;
+            let res = self.call_once(method, &params, None).await;
             drop(permit);
 
             match res {
@@ -145,22 +194,29 @@ impl RpcClient {
             .acquire()
             .await
             .map_err(|e| RpcError::Transport(format!("trace semaphore closed: {e}")))?;
-        let res = self.call_once(method, params).await;
+        let res = self.call_once(method, &params, Some(self.trace_timeout)).await;
         drop(permit);
         res
     }
 
-    async fn call_once(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn call_once(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, RpcError> {
+        let id = self.id();
         let body = json!({
             "jsonrpc": "2.0",
-            "id": self.id(),
+            "id": id,
             "method": method,
             "params": params,
         });
-        let resp = self
-            .http
-            .post(&self.url)
-            .json(&body)
+        let mut request = self.http.post(&self.url).json(&body);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| RpcError::Transport(format!("{method}: {e}")))?;
@@ -180,12 +236,10 @@ impl RpcClient {
         }
         let v: Value = serde_json::from_str(&text)
             .map_err(|e| RpcError::Malformed(format!("{method}: {e}")))?;
-        if let Some(err) = v.get("error") {
-            return Err(classify_error(err));
+        if response_id(&v)? != id {
+            return Err(RpcError::Malformed(format!("{method}: mismatched response id")));
         }
-        v.get("result")
-            .cloned()
-            .ok_or_else(|| RpcError::Malformed(format!("{method}: no result field")))
+        response_result(v)
     }
 
     /// Batch RPC with chunking. Individual item failures are reported per item;
@@ -231,9 +285,7 @@ impl RpcClient {
                         return out;
                     }
                 }
-                Err(e) => {
-                    return chunk.iter().map(|_| Err(RpcError::Transport(e.detail()))).collect()
-                }
+                Err(e) => return vec![Err(e); chunk.len()],
             }
         }
     }
@@ -271,27 +323,7 @@ impl RpcClient {
         }
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|e| RpcError::Malformed(format!("batch: {e}")))?;
-        let arr = parsed
-            .as_array()
-            .ok_or_else(|| RpcError::Malformed("batch: response is not an array".into()))?;
-        if arr.len() != chunk.len() {
-            return Err(RpcError::Malformed(format!(
-                "batch: expected {} responses, got {}",
-                chunk.len(),
-                arr.len()
-            )));
-        }
-        let mut out = Vec::with_capacity(arr.len());
-        for item in arr {
-            if let Some(err) = item.get("error") {
-                out.push(Err(classify_error(err)));
-            } else if let Some(result) = item.get("result") {
-                out.push(Ok(result.clone()));
-            } else {
-                out.push(Err(RpcError::Malformed("batch item has no result".into())));
-            }
-        }
-        Ok(out)
+        ordered_results(&ids, parsed)
     }
 }
 
@@ -307,6 +339,32 @@ async fn backoff(attempt: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_matches_results_and_errors_to_the_request_order() {
+        let items = json!([
+            {"id": 19, "result": null},
+            {"id": 6, "error": {"code": -32601, "message": "missing method"}},
+            {"id": 2, "result": {"number": "0x11"}}
+        ]);
+        let ordered = ordered_results(&[2, 6, 19], items).unwrap();
+        assert_eq!(ordered[0].as_ref().unwrap(), &json!({"number": "0x11"}));
+        assert!(ordered[1].as_ref().unwrap_err().is_unavailable());
+        assert!(ordered[2].as_ref().unwrap().is_null());
+    }
+
+    #[test]
+    fn ambiguous_batch_ids_never_get_assigned_by_position() {
+        for items in [
+            json!([{"id": 2, "result": 1}, {"id": 2, "result": 2}]),
+            json!([{"id": 2, "result": 1}, {"id": 3, "result": 2}]),
+            json!([{"id": 2, "result": 1}, {"result": 2}]),
+            json!([{"id": 2, "result": 1}, {"id": null, "result": 2}]),
+            json!([{"id": 2, "result": 1}]),
+        ] {
+            assert!(matches!(ordered_results(&[2, 5], items), Err(RpcError::Malformed(_))));
+        }
+    }
 
     #[test]
     fn unavailable_is_not_transient() {

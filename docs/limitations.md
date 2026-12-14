@@ -25,7 +25,7 @@ consequence that the API and the UI state explicitly.
 * EIP-7702 (Prague) transactions cannot be produced on this node. The decoder
   for the authorization list exists and is unit-tested with a fixture; it is
   marked fixture-only, not "supported on Ganache".
-* `emv` snapshot/revert is available (`evm_snapshot`, `evm_revert`) and is used
+* `evm` snapshot/revert is available (`evm_snapshot`, `evm_revert`) and is used
   by the reorg test. It rewinds the chain, so the reorg test only runs on the
   isolated test stack.
 
@@ -38,9 +38,13 @@ consequence that the API and the UI state explicitly.
 * ERC-4626 and wrapped-native classification needs the `deposit`/`withdraw`
   shape; a look-alike contract with the same event signature but without the
   getters is not classified.
-* ERC-4337 `UserOperationEvent` is decoded only from an EntryPoint whose
-  deployed bytecode hash equals the official artifact hash. A contract that
-  emits the same event is flagged as a candidate and never decoded.
+* ERC-4337 `UserOperationEvent` decoding requires a registered EntryPoint.
+  The fixture compares its runtime against the local artifact, accounting
+  for immutable values. A matching event signature alone is insufficient.
+* Calls without a depth change, such as some precompile invocations, may
+  be absent from the reconstructed tree. For historical receipts without
+  a status bit, the tracer must supply an explicit `failed` flag to record
+  effects. Otherwise the job follows the normal retry and failure path.
 * An unknown custom error keeps its selector and raw payload; it is not
   guessed from a mismatching ABI.
 * Trace `output` for a frame is taken from that frame's `RETURN`/`REVERT`

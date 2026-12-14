@@ -83,16 +83,17 @@ pub async fn address_internal(
     cursor: Option<(i64, i64)>,
 ) -> Result<Value> {
     let rows = sqlx::query(
-        "SELECT tx_hash, block_number, block_hash, path, call_type, from_addr, to_addr,
+        "SELECT id, tx_hash, block_number, block_hash, path, call_type, from_addr, to_addr,
                 value, error, reverted, committed_effect, created_address
          FROM traces
          WHERE instance_id=$1 AND canonical AND NOT top_level AND (from_addr=$2 OR to_addr=$2)
-           AND ($3::bigint IS NULL OR block_number < $3)
-         ORDER BY block_number DESC, id DESC LIMIT $4",
+           AND ($3::bigint IS NULL OR (block_number, id) < ($3, $4))
+         ORDER BY block_number DESC, id DESC LIMIT $5",
     )
     .bind(instance_id)
     .bind(address.as_slice())
     .bind(cursor.map(|c| c.0))
+    .bind(cursor.map(|c| c.1))
     .bind(limit + 1)
     .fetch_all(pool)
     .await?;
@@ -117,40 +118,34 @@ pub async fn address_internal(
             })
         })
         .collect();
-    Ok(json!({"items": items, "next_cursor": next_cursor(&items, has_more), "has_more": has_more}))
+    let next = rows.get(items.len().saturating_sub(1)).filter(|_| has_more).map(|row| {
+        cursor_of(row.get("block_number"), row.get("id"))
+    });
+    Ok(json!({"items": items, "next_cursor": next, "has_more": has_more}))
 }
 
-pub async fn address_token_transfers(
-    pool: &PgPool,
-    instance_id: i64,
-    address: &Address,
-    limit: i64,
-    cursor: Option<(i64, i64)>,
-) -> Result<Value> {
-    let rows = sqlx::query(
-        "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
-                tt.token_id, tt.batch_index, tt.tx_hash, tt.block_number, tt.block_hash,
-                tt.log_index, tm.symbol, tm.name, tm.decimals
-         FROM token_transfers tt
-         LEFT JOIN LATERAL (
-           SELECT t.symbol, t.name, t.decimals
-           FROM token_contracts t
-           WHERE t.instance_id = tt.instance_id AND t.address = tt.token
-           ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
-                    t.detection_block DESC NULLS LAST
-           LIMIT 1
-         ) tm ON true
-         WHERE tt.instance_id=$1 AND tt.canonical AND (tt.from_addr=$2 OR tt.to_addr=$2)
-           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index) < ($3, $4))
-         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $5",
-    )
-    .bind(instance_id)
-    .bind(address.as_slice())
-    .bind(cursor.map(|c| c.0))
-    .bind(cursor.map(|c| c.1))
-    .bind(limit + 1)
-    .fetch_all(pool)
-    .await?;
+/// The cursor must identify a single transfer, including siblings emitted
+/// by one ERC-1155 TransferBatch log.
+pub type TransferCursor = (i64, i32, i32);
+
+pub fn parse_transfer_cursor(cursor: &str) -> Option<TransferCursor> {
+    let mut fields = cursor.split(':');
+    let block = fields.next()?.parse().ok()?;
+    let log = fields.next()?.parse().ok()?;
+    // A legacy block:log cursor has already consumed the entire log.
+    let batch = fields.next().unwrap_or("0").parse().ok()?;
+    fields.next().is_none().then_some((block, log, batch))
+}
+
+fn transfer_cursor(items: &[Value], has_more: bool) -> Option<String> {
+    let last = items.last().filter(|_| has_more)?;
+    let block = last.get("block_number")?.as_i64()?;
+    let log = last.get("log_index")?.as_i64()?;
+    let batch = last.get("batch_index")?.as_i64()?;
+    Some(format!("{block}:{log}:{batch}"))
+}
+
+fn transfer_page(rows: Vec<sqlx::postgres::PgRow>, limit: i64) -> Value {
     let has_more = rows.len() as i64 > limit;
     let items: Vec<Value> = rows
         .iter()
@@ -175,17 +170,45 @@ pub async fn address_token_transfers(
             })
         })
         .collect();
-    let cursor = if has_more {
-        items.last().map(|v| {
-            cursor_of(
-                v.get("block_number").and_then(|n| n.as_i64()).unwrap_or(0),
-                v.get("log_index").and_then(|n| n.as_i64()).unwrap_or(0),
-            )
-        })
-    } else {
-        None
-    };
-    Ok(json!({"items": items, "next_cursor": cursor, "has_more": has_more}))
+    let next = transfer_cursor(&items, has_more);
+    let mut page = json!({"next_cursor": next, "has_more": has_more});
+    page["items"] = Value::Array(items);
+    page
+}
+
+pub async fn address_token_transfers(
+    pool: &PgPool,
+    instance_id: i64,
+    address: &Address,
+    limit: i64,
+    cursor: Option<TransferCursor>,
+) -> Result<Value> {
+    let rows = sqlx::query(
+        "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
+                tt.token_id, tt.batch_index, tt.tx_hash, tt.block_number, tt.block_hash,
+                tt.log_index, tm.symbol, tm.name, tm.decimals
+         FROM token_transfers tt
+         LEFT JOIN LATERAL (
+           SELECT t.symbol, t.name, t.decimals
+           FROM token_contracts t
+           WHERE t.instance_id = tt.instance_id AND t.address = tt.token
+           ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
+                    t.detection_block DESC NULLS LAST, t.standard
+           LIMIT 1
+         ) tm ON true
+         WHERE tt.instance_id=$1 AND tt.canonical AND (tt.from_addr=$2 OR tt.to_addr=$2)
+           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index, tt.batch_index) < ($3, $4, $5))
+         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $6",
+    )
+    .bind(instance_id)
+    .bind(address.as_slice())
+    .bind(cursor.map(|c| c.0))
+    .bind(cursor.map(|c| c.1))
+    .bind(cursor.map(|c| c.2))
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    Ok(transfer_page(rows, limit))
 }
 
 pub async fn address_logs(
@@ -312,21 +335,40 @@ pub async fn address_creations(
     Ok(json!({"items": items, "next_cursor": Value::Null, "has_more": false}))
 }
 
+fn parse_token_cursor(cursor: &str) -> Option<(Address, Option<&str>)> {
+    match cursor.split_once(':') {
+        Some((address, standard)) => Some((parse_address(address)?, Some(standard))),
+        // Older responses used the first unseen address as their cursor.
+        None => Some((parse_address(cursor)?, None)),
+    }
+}
+
+fn token_cursor(items: &[Value], has_more: bool) -> Option<String> {
+    let last = items.last().filter(|_| has_more)?;
+    let address = last.get("address")?.as_str()?;
+    let standard = last.get("standard")?.as_str()?;
+    Some(format!("{address}:{standard}"))
+}
+
 pub async fn list_tokens(
     pool: &PgPool,
     instance_id: i64,
     limit: i64,
     cursor: Option<String>,
 ) -> Result<Value> {
+    let key = cursor.as_deref().and_then(parse_token_cursor);
     let rows = sqlx::query(
         "SELECT address, standard, name, symbol, decimals, total_supply, metadata_state,
                 confidence, first_seen_block
          FROM token_contracts
-         WHERE instance_id=$1 AND ($2::text IS NULL OR lower(encode(address,'hex')) > $2)
-         ORDER BY encode(address,'hex') LIMIT $3",
+         WHERE instance_id=$1
+           AND ($2::bytea IS NULL OR ($3::text IS NULL AND address >= $2)
+                OR (address, standard) > ($2, $3))
+         ORDER BY address, standard LIMIT $4",
     )
     .bind(instance_id)
-    .bind(cursor.as_deref())
+    .bind(key.as_ref().map(|(address, _)| address.as_slice()))
+    .bind(key.and_then(|(_, standard)| standard))
     .bind(limit + 1)
     .fetch_all(pool)
     .await?;
@@ -348,13 +390,7 @@ pub async fn list_tokens(
             })
         })
         .collect();
-    let next = if has_more {
-        rows.get(limit as usize).map(|r| {
-            crate::util::hex::encode(&r.get::<Vec<u8>, _>("address"))
-        })
-    } else {
-        None
-    };
+    let next = token_cursor(&items, has_more);
     Ok(json!({"items": items, "next_cursor": next, "has_more": has_more}))
 }
 
@@ -489,7 +525,7 @@ pub async fn token_transfers(
     instance_id: i64,
     token: &Address,
     limit: i64,
-    cursor: Option<(i64, i64)>,
+    cursor: Option<TransferCursor>,
 ) -> Result<Value> {
     let rows = sqlx::query(
         "SELECT tt.standard, tt.kind, tt.token, tt.from_addr, tt.to_addr, tt.amount,
@@ -501,55 +537,22 @@ pub async fn token_transfers(
            FROM token_contracts t
            WHERE t.instance_id = tt.instance_id AND t.address = tt.token
            ORDER BY (t.standard = tt.standard) DESC, t.decimals NULLS LAST,
-                    t.detection_block DESC NULLS LAST
+                    t.detection_block DESC NULLS LAST, t.standard
            LIMIT 1
          ) tm ON true
          WHERE tt.instance_id=$1 AND tt.token=$2 AND tt.canonical
-           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index) < ($3, $4))
-         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $5",
+           AND ($3::bigint IS NULL OR (tt.block_number, tt.log_index, tt.batch_index) < ($3, $4, $5))
+         ORDER BY tt.block_number DESC, tt.log_index DESC, tt.batch_index DESC LIMIT $6",
     )
     .bind(instance_id)
     .bind(token.as_slice())
     .bind(cursor.map(|c| c.0))
     .bind(cursor.map(|c| c.1))
+    .bind(cursor.map(|c| c.2))
     .bind(limit + 1)
     .fetch_all(pool)
     .await?;
-    let has_more = rows.len() as i64 > limit;
-    let items: Vec<Value> = rows
-        .iter()
-        .take(limit as usize)
-        .map(|t| {
-            json!({
-                "standard": t.get::<String, _>("standard"),
-                "kind": t.get::<String, _>("kind"),
-                "token": addr(&t.get::<Vec<u8>, _>("token")),
-                "from": addr_opt(t.try_get::<Option<Vec<u8>>, _>("from_addr").ok().flatten().as_deref()),
-                "to": addr_opt(t.try_get::<Option<Vec<u8>>, _>("to_addr").ok().flatten().as_deref()),
-                "amount": dec(opt_dec(t, "amount").as_ref()),
-                "token_id": dec(opt_dec(t, "token_id").as_ref()),
-                "batch_index": t.get::<i32, _>("batch_index"),
-                "symbol": t.try_get::<Option<String>, _>("symbol").ok().flatten(),
-                "name": t.try_get::<Option<String>, _>("name").ok().flatten(),
-                "decimals": t.try_get::<Option<i32>, _>("decimals").ok().flatten(),
-                "tx_hash": hashv(&t.get::<Vec<u8>, _>("tx_hash")),
-                "block_number": t.get::<i64, _>("block_number"),
-                "block_hash": hashv(&t.get::<Vec<u8>, _>("block_hash")),
-                "log_index": t.get::<i32, _>("log_index"),
-            })
-        })
-        .collect();
-    let next = if has_more {
-        items.last().map(|v| {
-            cursor_of(
-                v.get("block_number").and_then(|n| n.as_i64()).unwrap_or(0),
-                v.get("log_index").and_then(|n| n.as_i64()).unwrap_or(0),
-            )
-        })
-    } else {
-        None
-    };
-    Ok(json!({"items": items, "next_cursor": next, "has_more": has_more}))
+    Ok(transfer_page(rows, limit))
 }
 
 /// DEX activity for one token, gated on the known-router registry: a transfer
@@ -759,12 +762,20 @@ pub async fn nft_token(
     })))
 }
 
+pub fn parse_contract_cursor(cursor: &str) -> Option<(i64, Address)> {
+    match cursor.split_once(':') {
+        Some((block, address)) => Some((block.parse().ok()?, parse_address(address)?)),
+        // The original cursor excluded every address in the given block.
+        None => Some((cursor.parse().ok()?, Address::ZERO)),
+    }
+}
+
 pub async fn list_contracts(
     pool: &PgPool,
     instance_id: i64,
     tab: &str,
     limit: i64,
-    cursor: Option<i64>,
+    cursor: Option<(i64, Address)>,
 ) -> Result<Value> {
     let verified_filter = match tab {
         "verified" => "AND verification <> 'unverified'",
@@ -775,12 +786,13 @@ pub async fn list_contracts(
                 proxy_kind, implementation
          FROM contracts
          WHERE instance_id=$1 AND creation_block IS NOT NULL {verified_filter}
-           AND ($2::bigint IS NULL OR creation_block < $2)
-         ORDER BY creation_block DESC NULLS LAST LIMIT $3"
+           AND ($2::bigint IS NULL OR (creation_block, address) < ($2, $3))
+         ORDER BY creation_block DESC, address DESC LIMIT $4"
     );
     let rows = sqlx::query(&query)
         .bind(instance_id)
-        .bind(cursor)
+        .bind(cursor.map(|c| c.0))
+        .bind(cursor.as_ref().map(|c| c.1.as_slice()))
         .bind(limit + 1)
         .fetch_all(pool)
         .await?;
@@ -801,8 +813,12 @@ pub async fn list_contracts(
             })
         })
         .collect();
-    let next = if has_more { items.last().and_then(|v| v.get("creation_block")).and_then(|n| n.as_i64()) } else { None };
-    Ok(json!({"items": items, "next_cursor": next.map(|n| n.to_string()), "has_more": has_more}))
+    let next = items.last().filter(|_| has_more).and_then(|item| {
+        let block = item.get("creation_block")?.as_i64()?;
+        let address = item.get("address")?.as_str()?;
+        Some(format!("{block}:{address}"))
+    });
+    Ok(json!({"items": items, "next_cursor": next, "has_more": has_more}))
 }
 
 pub async fn contract_detail(
@@ -1119,4 +1135,49 @@ pub async fn canonical_block(pool: &PgPool, instance_id: i64, number: i64) -> Re
         "number": number,
         "hash": format!("0x{}", crate::util::hex::encode(h.as_slice())),
     })))
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+
+    #[test]
+    fn transfer_page_break_preserves_batch_siblings() {
+        let items = [json!({"block_number": 12, "log_index": 4, "batch_index": 2})];
+        let cursor = transfer_cursor(&items, true).unwrap();
+        let key = parse_transfer_cursor(&cursor).unwrap();
+        assert_eq!(key, (12, 4, 2));
+        assert!((12, 4, 1) < key);
+        assert!((12, 4, 0) < key);
+        assert_eq!(parse_transfer_cursor("12:4"), Some((12, 4, 0)));
+        assert_eq!(parse_transfer_cursor("12:4:2:1"), None);
+        assert_eq!(parse_transfer_cursor("12:4:"), None);
+        assert_eq!(transfer_cursor(&items, false), None);
+        assert_eq!(transfer_cursor(&[], true), None);
+    }
+
+    #[test]
+    fn token_cursor_uses_the_last_visible_address_and_standard() {
+        let address = Address::repeat_byte(9);
+        let page = [
+            json!({"address": address, "standard": "erc20"}),
+            json!({"address": address, "standard": "erc721"}),
+        ];
+        let first = token_cursor(&page[..1], true).unwrap();
+        let second = token_cursor(&page, true).unwrap();
+        assert_eq!(parse_token_cursor(&first), Some((address, Some("erc20"))));
+        assert_eq!(parse_token_cursor(&second), Some((address, Some("erc721"))));
+        let legacy = crate::util::hex::encode(address.as_slice());
+        assert_eq!(parse_token_cursor(&legacy), Some((address, None)));
+        assert_eq!(token_cursor(&page, false), None);
+    }
+
+    #[test]
+    fn contract_cursor_distinguishes_deployments_in_one_block() {
+        let address = Address::repeat_byte(4);
+        let encoded = format!("15:{}", address.to_checksum(None));
+        assert_eq!(parse_contract_cursor(&encoded), Some((15, address)));
+        assert_eq!(parse_contract_cursor("15"), Some((15, Address::ZERO)));
+        assert_eq!(parse_contract_cursor("15:0xbad"), None);
+    }
 }

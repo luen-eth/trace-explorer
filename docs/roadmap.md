@@ -1,235 +1,133 @@
 # Roadmap
 
-What is left, in priority order. Each item names the gap, the evidence that it
-is real, and what "done" means. Statuses come from
-[acceptance.md](acceptance.md), [limitations.md](limitations.md) and
-[coverage.md](coverage.md).
+This tracks the default branch. “Implemented” describes the available
+code path. Live coverage depends on the selected node, the indexed range
+and the checks run against that deployment. See [data coverage](coverage.md)
+and the [acceptance matrix](acceptance.md).
 
 ## Status
 
 | # | item | status |
 | --- | --- | --- |
-| 1 | EIP-7702 type-4 transaction and delegation decoding | **done** on the Prague devnet: a real type-4 tx `0xf0364ad7…` carries its authorization list, and the sender's `0xef0100` code is decoded as a delegation |
-| 2 | Curated contract labels with sources | **done**: `address_labels` + `0002_labels.sql`, labels shown on tx to/from, block producer (when labelled) and the address page |
-| 3 | Source verification and proxy implementation ABI | open — needs an artifact importer; the matching primitives exist (`compare_runtime`) |
-| 4 | ERC-4337 end to end | open — the EntryPoint is deployed/registered; a signed UserOperation via `handleOps` is still missing |
-| 5 | Transaction/block tabs and state diff | open — layout work; prestate tracing is available on the PoS node |
-| 6 | Gas indicators and extra-data text | **done**: gas used %, % vs gas target, printable `extraData` |
-| 7 | Exclusive action categories | **done**: eth_transfer, token_transfer, token_approval, swap, contract_creation, contract_call, failed |
-| 8 | Address activity context | **done** for labels, first/last activity and funded-by in the API and page |
-| 9 | Token analytics and CSV export | done — CSV exports are byte-stable and the DEX view gates on known routers |
-| 10 | Storage for 100k+ blocks | done — partitioned, deduplicated raw, lz4, re-measured |
-| 11 | Orphan and reorg lifecycle | **done** — 19/19 integration checks on both fresh and upgraded databases |
-| 12 | Full mainnet history | open — a multi-hour archive run |
-| 13 | Beacon-chain devnet | open — needs a Kurtosis ethereum-package devnet |
-| 14 | Multiple chains in one UI | open — one chain instance per deployment |
-| 15 | CI for every node profile | open |
-| 16 | Automated performance gates | open |
-| 17 | Accessibility audit | open |
+| 1 | EIP-7702 transaction and delegation | Implemented. [Prague devnet evidence](pos.md#eip-7702-on-this-devnet) covers type 4 and a delegation target |
+| 2 | Curated contract labels with sources | Implemented in [migration 0002](../migrations/0002_labels.sql). Labels use addresses as keys |
+| 3 | Contract verification and proxy ABI | Partial. Runtime comparison and implementation ABI display exist. Reproducible source builds remain open |
+| 4 | Signed ERC-4337 UserOperation | Implemented as a local fixture with EntryPoint v0.7.0 |
+| 5 | Transaction tabs and block details | Implemented. State requires usable prestate data from the node |
+| 6 | Gas indicators and extra-data text | Implemented. The block view shows percentages and printable text |
+| 7 | Exclusive action categories | Implemented for the supported transaction classes |
+| 8 | Address activity context | Implemented for labels, first/last activity and funding source. Private tags remain open |
+| 9 | Token analytics and CSV export | Implemented for indexed transfers, holders and activity through known routers |
+| 10 | Storage for 100k+ blocks | Layout implemented. A large, matched before/after measurement remains open |
+| 11 | Orphan and reorg lifecycle | Implemented. Includes retention preview and deep-fork integration scenarios |
+| 12 | Full mainnet history | Open. The default demo covers 1,001 blocks |
+| 13 | Beacon-chain devnet | Open. The Anvil profile is execution-only |
+| 14 | Multiple chains in one UI | Open. Each deployment presents one instance |
+| 15 | CI for every node profile | Partial. CI checks builds, unit tests and selected Compose configurations |
+| 16 | Automated performance gates | Implemented as an opt-in local command. Live budgets are outside CI |
+| 17 | Accessibility audit | Open. No automated audit across all pages and themes |
 
-## P0 — correctness and data quality
+## Data quality and interface
 
-### 1. EIP-7702 on a Prague node
+### 1–2. Delegation and address labels
 
-The local post-merge devnet runs the Prague hardfork, so a type-4 transaction is
-possible. The fixture tool does not submit one and the explorer does not decode
-the delegation designator yet.
+The [recorded Anvil run](pos.md) includes a mined authorization list and
+a delegation designator. Ganache v7.7.3 cannot reproduce this workflow.
+For future multi-network support, scope curated labels by chain before
+reusing them across networks.
 
-Done when: a real `authorizationList` transaction is mined on
-`docker-compose.pos.yml`; the address page shows the delegation target
-separately from code; the authorization effect is kept apart from the execution
-frame commit (valid even when the outer frame reverts); the fixture manifest no
-longer says "the local node reports no Prague support".
+### 3. Contract verification and proxy implementation
 
-### 2. Curated contract labels
+`explorer-verify` reads local ABI, source and compiler records and compares
+the artifact runtime with indexed code. The contract page shows verification
+status and a proxy's implementation ABI when available. To establish a source
+build, recompile with recorded compiler, optimizer, EVM and library settings,
+then compare the result using compiler-provided immutable references.
+Historic decoding also needs the implementation active at the call's block.
 
-Etherscan labels `0x4838…` as "Titan Builder" and `0x0000…E08A90` as
-"Uniswap V4: Pool Manager"; the explorer shows the raw address only.
+### 4. ERC-4337
 
-Done when: a `labels.json` (address → label, kind, source URL) is loaded by the
-indexer/API, shown on block producer, transaction to/from, transfers and the
-address page, and every label carries its source. Never a guessed label.
+The [fixture](../crates/fixtures/src/scenarios.rs) signs a UserOperation
+and submits `handleOps` directly. A successful result requires the expected
+EntryPoint event for the operation and account. A lookalike emitter tests
+the registration requirement. No standalone bundler service is included.
 
-### 3. Source verification and proxy implementation
+### 5–9. Explorer views
 
-An ABI alone is not source verification, and the contract page shows
-`unverified` for everything.
+Transaction tabs separate internal calls, logs, transfers and advanced
+details. The State tab appears only for usable tracer responses. Block
+pages include a More details section, gas indicators and filters for
+transfers, approvals, swaps, contract activity and failures. Token holder
+and activity counts reflect the indexed range. See [coverage](coverage.md)
+for CSV, router and trace limitations.
 
-Done when: `explorer-fixtures`/a CLI can import ABI + source + compiler
-settings; bytecode matching covers compiler version, optimizer, evmVersion,
-library links and immutable ranges (recorded windows); the page shows
-full/partial/unverified, the implementation ABI for a proxy, and never decodes a
-historic call with today's implementation ABI.
-
-### 4. ERC-4337 end to end
-
-The official EntryPoint v0.7.0 is deployed, matched (two immutable windows) and
-registered, but no UserOperation is submitted.
-
-Done when: a UserOperation is signed deterministically and executed via
-`handleOps`; the UI links the `UserOperationEvent` to the bundle transaction and
-never treats a UserOp as an L1 transaction; a lookalike event from another
-contract stays undecoded.
-
-## P1 — parity with Etherscan where chain data allows it
-
-### 5. Transaction and block tab layout
-
-Etherscan has Overview / Internal Txns / Logs / State / Advanced Filter; the
-explorer renders sections on one page and has no State diff.
-
-Done when: the transaction page has tabs, the block page has a collapsible "More
-Details" and action filters keep their counts, and a state-diff view appears
-only when the node returns one (`debug_traceTransaction` prestate on Anvil).
-
-### 6. Block gas indicators and extra-data text
-
-Etherscan shows `62.70%` of gas limit, `+25% Gas Target`, and the printable
-text of `extraData`; the explorer shows the numbers and hex only.
-
-Done when: gas used % of limit, % versus gas target (limit/2), and the UTF-8
-text of extraData are rendered when printable.
-
-### 7. Action categories
-
-Etherscan counts Commit / ETH Transfer / Swap / Token Approval / Token Transfer
-/ Unwrap / Bridge / Cancel / Deposit / Withdraw / Mint / Failed per transaction.
-The explorer counts overlapping "transactions containing X".
-
-Done when: the categories come from selectors and logs (swap, bridge, unwrap,
-commit, deposit, withdraw, mint, cancel), are mutually exclusive, and the counts
-match a manual classification of the same block.
-
-### 8. Address activity context
-
-Etherscan shows "funded by", first/last activity, private name tags.
-
-Done when: the first inbound native transfer is linked with its block and time
-(already in the API), the first/last activity is shown, and a local name-tag
-file (PII, git-ignored) is supported.
-
-### 9. Token analytics and export
-
-Etherscan shows full holder count, 24h transfers, DEX trades, analytics, CSV
-export.
-
-Done when: the holder count and 24h delta are labelled as derived from indexed
-transfers, holders/transfers can be exported as CSV, and a DEX-decoding view
-appears only for known routers (never a guessed trade).
-
-## P2 — scale and operations
+## Scale and operations
 
 ### 10. Storage for 100k+ blocks
 
-Measured: a busy modern block costs ~2.7 MB; `raw` payloads are ~86 % of it.
+Migration 0003 partitions blocks, transactions and logs, keeps only
+transaction hashes inside the block payload and drops duplicate raw logs.
+The migration runner enables LZ4 compression. Historical Ganache measurements
+used different dataset sizes and cannot establish savings at mainnet scale.
 
-Done when: the block raw stores transaction hashes instead of full transactions,
-`logs.raw` no longer duplicates typed columns, `blocks`/`logs`/`transactions` are
-range-partitioned by block number, `default_toast_compression = lz4` is set, and
-the per-block size is measured again with the same dataset.
+| Layout | Blocks | Blocks, transactions and logs including indexes | Bytes per block |
+| --- | ---: | ---: | ---: |
+| Before migration 0003 | 353 | 1,572,864 bytes | 4,456 |
+| After migration 0003 | 1,045 | 5,382,144 bytes | 5,150 |
 
-Done, with the measurements that came back (migration 0003; test stack, Ganache):
+Each partition incurs fixed page and index overhead. Small test rows often
+stay below the TOAST compression threshold.
 
-* Before (353 blocks, old layout): 1 572 864 B across `blocks`+`transactions`+`logs`
-  ≈ **4 456 B/block** including indexes.
-* After (1 045 blocks, new layout): 5 382 144 B ≈ **5 150 B/block** including
-  indexes — *worse per block on a small chain*, and that is the honest result:
-  each table now carries 17 partitions, and every partition pays fixed page and
-  index overhead that only amortises at 100k+ blocks. The deduplication and lz4
-  gains are also invisible at this size: test blocks are far below the ~2 KB
-  TOAST threshold, so nothing is compressed yet, and the Ganache fixture blocks
-  carry few transactions, so the removed body copies are small.
-* What the change buys at scale, without claiming a number we did not measure:
-  partition pruning makes number-based queries touch one partition instead of
-  the whole table; `blocks.raw` no longer duplicates every transaction body;
-  `logs.raw` (a full second copy of every log) is gone; lz4 compresses every
-  TOAST payload once rows exceed the threshold, which real mainnet blocks do.
+Measure both layouts on the same busy mainnet range before estimating
+disk capacity for a large backfill.
 
 ### 11. Orphan and reorg lifecycle
 
-Orphaned rows are kept forever and re-indexed blocks can duplicate raw.
+Migration 0004 dates each transition off the canonical branch.
+`explorer-cleanup` previews eligible orphans by default. Explicit application
+permanently removes selected rows older than the retention threshold
+(default 72 hours). Undated orphans are excluded.
 
-Done when: an orphan retention/archive policy exists, the reorg window is
-documented and tested beyond 64 blocks, and a cleanup job reports what it would
-remove before removing anything.
-
-Done (migration 0004): `blocks.orphaned_at` stamps a canonical-to-orphan
-transition (by `blocks.hash`; derived rows keep their own `block_hash` key). A
-repeat orphaning keeps the first stamp, and an already orphaned row with no
-stamp (orphaned before 0004) stays undated: its age is not provable. The
-retention policy is age-based — orphans older than `ORPHAN_RETENTION_HOURS`
-(default 72, wired into both compose cleanup services) are hard-deleted by
-`explorer-cleanup`: there is no archive table. A negative retention value is
-rejected. The job is a dry run unless `--apply` is passed (`make cleanup
-ARGS=--apply`); its report is exactly what the apply step deletes, and apply
-reports the rows it actually deleted.
-
-The reorg window (`REORG_DEPTH`, default 64) and its beyond-window fallback are
-documented in docs/architecture.md. The ancestor rollback is one transaction
-(`rollback_above`), so the checkpoint and the canonical rows move together; a
-failed reorg check skips the ingest pass and retries through the
-shutdown-aware poll. Both rollback paths are set-based per table. The itest
-defines a 70-block reorg (`reorg.deep`), the full dry-run/apply cycle
-(`orphan.cleanup`), the retention boundary on controlled timestamps
-(`orphan.retention`), retry stamp preservation (`orphan.stamp`), the
-branch-hash balance cache (`balance.cache`) and the fallback helper on an
-isolated synthetic instance (`orphan.fallback`), including derived-row
-orphaning and a second-instance isolation control.
-
-`orphan.fallback` verifies the database helper directly. `reorg.deep` verifies
-live branch replacement with distinct tip hashes and allows the checkpoint to
-advance as the node mines. The branch the indexer takes depends on when its
-poll sees the replacement. The indexer logs recorded the exhausted-window
-fallback during both verification runs.
-
-All 19 integration checks passed on PostgreSQL 16 and Ganache 7.7.3 with a
-fresh database and with a pre-existing version 3 database. The upgrade kept
-the original migration checksum and stored log, and a deliberately mismatched
-checksum was rejected.
+The [reorg implementation](architecture.md#canonical-chain-and-reorgs)
+moves canonical rows and the checkpoint together. The default window is
+64 blocks. The integration suite includes a 70-block branch replacement,
+rollback atomicity, orphan retention and balance-cache checks. The
+exhausted-window helper also has a separate database scenario.
 
 ### 12. Full mainnet history
 
-The demo indexes 99 000 → 100 000 with a labelled gap.
-
-Done when: `START_BLOCK=0` completes with an archive endpoint (token), the gap
-report shows the exact covered range, and a restart resumes from the checkpoint
-without re-fetching committed blocks.
+The [mainnet demo](mainnet.md) defaults to blocks 99,000–100,000.
+A full run needs an archive endpoint, recorded coverage from genesis,
+a gap check and evidence that a restart resumes at the checkpoint.
 
 ### 13. Beacon-chain devnet
 
-Anvil is an execution-layer post-merge devnet; there is no beacon chain, so
-slots, epochs, proposer and finality stay absent.
-
-Done when: a Kurtosis ethereum-package devnet (Prysm/Lighthouse + Geth) is
-indexed from genesis, and finality labels appear only when the beacon API
-reports them.
+Run a consensus client alongside the execution client and verify that
+slots, epochs, proposer and finality reflect the beacon API.
 
 ### 14. Multiple chains in one UI
 
-One chain instance per deployment today.
+Add an instance selector and keep the selected chain, block range and
+coverage consistent across navigation, searches, cached responses and live
+updates.
 
-Done when: several instances (local, mainnet, PoS devnet) can be selected in
-the UI, and each view states its chain, range and coverage.
-
-## P3 — quality gates
+## Quality gates
 
 ### 15. CI for every node profile
 
-Unit tests, integration checks and Playwright run per profile.
-
-Done when: `make test`, `make itest-pos` and `make e2e-pos` exist, the
-capability matrix per node is recorded, and a failing gate blocks a release.
+[CI](../.github/workflows/ci.yml) runs Rust unit tests, Clippy, web lint,
+build and type checks, fixture and Compose checks and Python unit tests.
+The remaining work is a live Ganache and Anvil matrix with per-profile
+capability reports, integration checks and browser coverage.
 
 ### 16. Automated performance gates
 
-LCP/CLS and query p95 are measured by a script today.
-
-Done when: `make perf-gate` runs on the production build, fails on a miss, and
-stores the numbers in `docs/performance.md`.
+`make perf-gate` measures HTTP p95 and browser LCP/CLS on a running, seeded
+production build. CI checks the Python gate logic only. See the
+[performance guide](performance.md) for workloads and budgets.
 
 ### 17. Accessibility audit
 
-Keyboard/focus/contrast are checked by hand.
-
-Done when: axe (or equivalent) runs in Playwright with zero serious violations
-on every page, and the dark/light themes are both checked.
+Add automated accessibility checks to Playwright for both themes, including
+error and empty states. Verify keyboard navigation, focus order and contrast
+and resolve serious violations before declaring full coverage.

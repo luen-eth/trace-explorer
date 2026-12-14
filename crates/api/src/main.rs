@@ -48,9 +48,6 @@ impl ApiError {
     fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
-    fn unavailable(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
-    }
 }
 
 impl IntoResponse for ApiError {
@@ -79,6 +76,10 @@ fn limit_of(q: &HashMap<String, String>) -> i64 {
 
 fn cursor_of_q(q: &HashMap<String, String>) -> Option<(i64, i64)> {
     q.get("cursor").and_then(|c| read::parse_cursor(c))
+}
+
+fn transfer_cursor_of_q(q: &HashMap<String, String>) -> Option<read::tokens::TransferCursor> {
+    q.get("cursor").and_then(|c| read::tokens::parse_transfer_cursor(c))
 }
 
 fn block_of_q(q: &HashMap<String, String>) -> Option<u64> {
@@ -212,45 +213,51 @@ async fn main() -> Result<()> {
 /// Poll the checkpoint and the node head, and publish deltas. Events are
 /// best-effort: the frontend re-reads /status on reconnect.
 async fn head_watcher(state: AppState) {
-    let mut last_indexed: Option<i64> = None;
-    let mut last_head: Option<i64> = None;
+    let mut last_indexed: Option<(u64, alloy_primitives::B256)> = None;
+    let mut last_head = None;
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let inst = match chain::load_instance(&state.pool, state.instance_id).await {
             Ok(i) => i,
             Err(_) => continue,
         };
-        let indexed = db::ingest::checkpoint(&state.pool, state.instance_id, "head")
-            .await
-            .ok()
-            .flatten();
-        if let Some((number, hash)) = indexed {
-            if last_indexed.map(|n| number as i64) != Some(number as i64) {
-                let is_reorg = last_indexed
-                    .map(|prev| number as i64 <= prev)
-                    .unwrap_or(false);
-                let payload = json!({
-                    "number": number,
-                    "hash": format!("0x{}", hex::encode(hash.as_slice())),
-                });
-                if is_reorg {
-                    let _ = state.events.send(json!({"type": "reorg", "data": payload}));
-                } else {
-                    let _ = state.events.send(json!({"type": "head", "data": payload}));
-                    let _ = state.events.send(json!({"type": "block", "data": payload}));
-                }
-                last_indexed = Some(number as i64);
-            }
+        let Ok(indexed) = db::ingest::checkpoint(&state.pool, state.instance_id, "head").await else {
+            continue;
+        };
+        let head = inst.head_number.map(|number| (number, inst.head_hash));
+        if head == last_head && indexed == last_indexed {
+            continue;
         }
-        if let Some(head) = inst.head_number {
-            if last_head != Some(head) {
+        // The node can advance independently of the indexer, especially on backfill.
+        if head != last_head {
+            if let Some((number, hash)) = &head {
                 let _ = state.events.send(json!({
-                    "type": "status",
-                    "data": {"head_number": head, "indexed_number": last_indexed}
+                    "type": "head",
+                    "data": {"number": number, "hash": hash.as_ref().map(|h| format!("0x{}", hex::encode(h)))}
                 }));
-                last_head = Some(head);
             }
         }
+        if indexed != last_indexed {
+            if let Some((number, hash)) = indexed {
+                let hash = format!("0x{}", hex::encode(hash.as_slice()));
+                if last_indexed.is_some_and(|(prev, _)| number <= prev) {
+                    // A sampled checkpoint cannot tell us the first replaced height.
+                    let _ = state.events.send(json!({
+                        "type": "reorg",
+                        "data": {"number": number, "hash": hash, "new_head": hash}
+                    }));
+                }
+                let _ = state.events.send(json!({
+                    "type": "block", "data": {"number": number, "hash": hash}
+                }));
+            }
+        }
+        let _ = state.events.send(json!({
+            "type": "status",
+            "data": {"head_number": inst.head_number, "indexed_number": indexed.map(|(n, _)| n)}
+        }));
+        last_indexed = indexed;
+        last_head = head;
     }
 }
 
@@ -279,12 +286,12 @@ fn attach_native(value: &mut Value, cfg: &Config) {
     if let Some(obj) = value.get_mut("chain").and_then(|c| c.as_object_mut()) {
         obj.insert(
             "native".to_string(),
-            Json_native(&cfg.native_symbol, cfg.native_decimals),
+            json_native(&cfg.native_symbol, cfg.native_decimals),
         );
     }
 }
 
-fn Json_native(symbol: &str, decimals: u32) -> Value {
+fn json_native(symbol: &str, decimals: u32) -> Value {
     serde_json::json!({
         "symbol": symbol,
         "decimals": decimals,
@@ -295,7 +302,7 @@ fn Json_native(symbol: &str, decimals: u32) -> Value {
 async fn meta(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     let mut value = read::meta(&s.pool, s.instance_id).await.map_err(internal)?;
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("native".to_string(), Json_native(&s.cfg.native_symbol, s.cfg.native_decimals));
+        obj.insert("native".to_string(), json_native(&s.cfg.native_symbol, s.cfg.native_decimals));
     }
     Ok(Json(value))
 }
@@ -376,7 +383,7 @@ async fn tx_state_diff(
 
     let traced = s
         .rpc
-        .call(
+        .call_trace(
             "debug_traceTransaction",
             json!([
                 format!("0x{}", hex::encode(h.as_slice())),
@@ -586,7 +593,7 @@ async fn address_transfers(
 ) -> ApiResult<Json<Value>> {
     let a = parse_address(&address)
         .ok_or_else(|| ApiError::bad_request("address must be 20 bytes of hex"))?;
-    read::tokens::address_token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+    read::tokens::address_token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), transfer_cursor_of_q(&q))
         .await
         .map(Json)
         .map_err(internal)
@@ -767,7 +774,7 @@ async fn token_transfers(
 ) -> ApiResult<Json<Value>> {
     let a = parse_address(&address)
         .ok_or_else(|| ApiError::bad_request("token address must be 20 bytes of hex"))?;
-    read::tokens::token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), cursor_of_q(&q))
+    read::tokens::token_transfers(&s.pool, s.instance_id, &a, limit_of(&q), transfer_cursor_of_q(&q))
         .await
         .map(Json)
         .map_err(internal)
@@ -853,12 +860,12 @@ async fn token_transfers_csv(
         s.instance_id,
         &a,
         csv_limit_of(&q),
-        cursor_of_q(&q),
+        transfer_cursor_of_q(&q),
     )
     .await
     .map_err(internal)?;
-    let items = value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
-    let body = explorer_core::csv::transfers_csv(&items);
+    let items = value.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let body = explorer_core::csv::transfers_csv(items);
     let filename = format!(
         "token-transfers-{}.csv",
         explorer_core::util::hex::encode(a.as_slice())
@@ -964,7 +971,7 @@ async fn contracts(
     if !matches!(tab, "recent" | "verified" | "all") {
         return Err(ApiError::bad_request("tab must be recent, verified or all"));
     }
-    let cursor = q.get("cursor").and_then(|c| c.parse::<i64>().ok());
+    let cursor = q.get("cursor").and_then(|c| read::tokens::parse_contract_cursor(c));
     read::tokens::list_contracts(&s.pool, s.instance_id, tab, limit_of(&q), cursor)
         .await
         .map(Json)
@@ -1031,7 +1038,10 @@ async fn events_stream(State(s): State<AppState>) -> Sse<impl futures::Stream<It
             Err(_) => None,
         }
     });
-    Sse::new(stream).keep_alive(
+    // Flush an initial chunk so the Next.js proxy opens the stream even
+    // when the chain is idle and the next keep-alive is 15 seconds away.
+    let ready = futures::stream::once(async { Ok(Event::default().comment("connected")) });
+    Sse::new(ready.chain(stream)).keep_alive(
         KeepAlive::new()
             .interval(std::time::Duration::from_secs(15))
             .text("ping"),

@@ -7,9 +7,9 @@ use explorer_core::db::chain;
 use explorer_core::db::ingest::{self, BlockBundle};
 use explorer_core::rpc::{RpcClient, RpcError};
 use explorer_core::types::{BlockData, ReceiptData, TxData};
-use explorer_core::util::hex_b256;
+use explorer_core::util::{hex_b256, hex_u64};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tokio::sync::watch;
 
 pub async fn run(
@@ -18,6 +18,7 @@ pub async fn run(
     rpc: RpcClient,
     instance_id: i64,
     trace_enabled: bool,
+    changes: watch::Sender<()>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let instance = chain::load_instance(&pool, instance_id).await?;
@@ -36,7 +37,7 @@ pub async fn run(
             break;
         }
 
-        let head = match node_block_number(&rpc).await {
+        let head_block = match node_head(&rpc).await {
             Ok(h) => h,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the node head, will retry");
@@ -48,70 +49,39 @@ pub async fn run(
         };
 
         // Keep the head columns current even when nothing new is indexed.
-        if let Ok(Some(head_block)) = node_block(&rpc, head).await {
-            chain::set_head(&pool, instance_id, head_block.number, &head_block.hash, head_block.timestamp)
-                .await?;
-        }
+        let head = head_block.number;
+        chain::set_head(&pool, instance_id, head, &head_block.hash, head_block.timestamp).await?;
 
         // END_BLOCK caps the range so a demo can stop at a chosen height.
         let target = head
             .saturating_sub(cfg.confirmations)
             .min(cfg.end_block.unwrap_or(u64::MAX));
-        if let Some(end) = cfg.end_block {
-            if next > end {
-                // Nothing left to index; keep the head columns current and wait.
-                tokio::select! {
-                    _ = shutdown.changed() => break,
-                    _ = tokio::time::sleep(cfg.poll_interval) => continue,
-                }
-            }
-        }
 
-        // Reorg / head-regression check before extending the chain.
-        let mut reorg_failed = false;
+        // A completed bounded range can also be replaced by a fork.
+        let mut rolled_back = false;
         if last_hash.is_some() {
-            match resolve_reorg(&pool, &rpc, instance_id, start_block, cfg.reorg_depth).await {
-                Ok(resolution) => {
-                    if let Some(new_next) = resolution {
-                        if new_next < next {
-                            tracing::warn!(
-                                old_next = next,
-                                new_next,
-                                "reorg detected; rolling canonical state back"
-                            );
-                        }
-                        next = new_next;
-                        last_hash = if next > start_block {
-                            ingest::canonical_hash_at(&pool, instance_id, next - 1).await?
-                        } else {
-                            None
-                        };
-                    } else if next > 0 && next - 1 > head {
-                        // The node head went backwards without a fork: a
-                        // snapshot revert. Follow the node's head.
-                        tracing::warn!(old_next = next, head, "node head regressed");
-                        next = head.saturating_add(1).max(start_block);
-                        last_hash = ingest::canonical_hash_at(&pool, instance_id, head).await?;
+            match resolve_reorg(&pool, &rpc, instance_id, start_block, cfg.reorg_depth, &head_block)
+                .await
+            {
+                Ok(Some(new_next)) => {
+                    rolled_back = true;
+                    next = new_next;
+                    last_hash = if next > start_block {
+                        ingest::canonical_hash_at(&pool, instance_id, next - 1).await?
+                    } else {
+                        None
+                    };
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Never extend a chain after an inconclusive ancestor check.
+                    tracing::warn!(error = %e, "reorg check failed, will retry");
+                    tokio::select! {
+                        _ = shutdown.changed() => break,
+                        _ = tokio::time::sleep(cfg.poll_interval) => continue,
                     }
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "reorg check failed, will retry");
-                    reorg_failed = true;
-                }
             }
-        }
-
-        if reorg_failed {
-            // The stored branch and the checkpoint may need a rollback that did
-            // not complete. Ingesting now would extend a chain on top of a
-            // checkpoint that may still name the old branch, so skip this pass
-            // and retry the check through the same shutdown-aware poll as the
-            // rest of the loop.
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                _ = tokio::time::sleep(cfg.poll_interval) => {}
-            }
-            continue;
         }
 
         let mut indexed = 0;
@@ -119,12 +89,14 @@ pub async fn run(
             if *shutdown.borrow() {
                 return Ok(());
             }
-            let window_end = (next + cfg.fetch_concurrency as u64 - 1).min(target);
+            let window_end = fetch_window_end(next, target, cfg.fetch_concurrency);
             let window: Vec<u64> = (next..=window_end).collect();
 
             match fetch_window(&rpc, &window).await {
                 Ok(bundles) => {
-                    let mut stop = false;
+                    // A short batch means the node lost a block during the
+                    // fetch. Commit the valid prefix and re-check on the next poll.
+                    let mut stop = bundles.len() < window.len();
                     for bundle in bundles {
                         let b = &bundle.block;
                         if let Some(parent) = last_hash {
@@ -144,15 +116,15 @@ pub async fn run(
                         // A window may be fetched just before a fork. If this
                         // hash was orphaned, the node must still report it at
                         // this height before it can become canonical again.
-                        if ingest::block_is_orphaned(&pool, instance_id, &b.hash).await? {
-                            if node_block_hash(&rpc, b.number).await != Some(b.hash) {
-                                tracing::warn!(
-                                    number = b.number,
-                                    "fetched block is no longer canonical on the node; stopping this window"
-                                );
-                                stop = true;
-                                break;
-                            }
+                        if ingest::block_is_orphaned(&pool, instance_id, &b.hash).await?
+                            && !matches!(node_block_hash(&rpc, b.number).await, Ok(hash) if hash == b.hash)
+                        {
+                            tracing::warn!(
+                                number = b.number,
+                                "could not confirm the fetched block is still canonical; stopping this window"
+                            );
+                            stop = true;
+                            break;
                         }
                         match ingest::ingest_block(&pool, instance_id, &bundle, trace_enabled).await {
                             Ok((outcome, stats)) => {
@@ -174,6 +146,7 @@ pub async fn run(
                             }
                         }
                     }
+                    changes.send_replace(());
                     if stop {
                         break;
                     }
@@ -188,45 +161,50 @@ pub async fn run(
         if indexed > 0 {
             let _ = ingest::reconcile_canonical(&pool, instance_id).await;
             tracing::info!(indexed, next, head, "indexed blocks");
-            let _ = refresh_coverage(&pool, instance_id).await;
+        }
+        if rolled_back {
+            changes.send_replace(());
         }
 
-        // Wait for the next poll unless there is more work right away.
-        if next > target {
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                _ = tokio::time::sleep(cfg.poll_interval) => {}
-            }
-        } else {
-            tokio::task::yield_now().await;
+        // The inner loop drains all available windows on success. On a
+        // failed or short batch, give the node time to recover before retrying.
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(cfg.poll_interval) => {}
         }
     }
     Ok(())
 }
 
-async fn node_block_number(rpc: &RpcClient) -> Result<u64, RpcError> {
-    let v = rpc.call("eth_blockNumber", json!([])).await?;
-    v.as_str()
-        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-        .ok_or_else(|| RpcError::Malformed(format!("eth_blockNumber returned {v:?}")))
+fn fetch_window_end(next: u64, target: u64, concurrency: usize) -> u64 {
+    next.saturating_add(concurrency.saturating_sub(1) as u64).min(target)
 }
 
-async fn node_block(rpc: &RpcClient, number: u64) -> Result<Option<BlockData>, RpcError> {
+/// Fetch height, hash and timestamp in the same RPC snapshot.
+pub(super) async fn node_head(rpc: &RpcClient) -> Result<BlockData, RpcError> {
+    let v = rpc.call("eth_getBlockByNumber", json!(["latest", false])).await?;
+    BlockData::parse(&v).map_err(|e| RpcError::Malformed(format!("parsing node head: {e}")))
+}
+
+fn hash_at(v: &Value, number: u64) -> Result<B256, RpcError> {
+    if v.get("number").and_then(hex_u64) != Some(number) {
+        return Err(RpcError::Malformed(format!("missing or wrong block at height {number}")));
+    }
+    v.get("hash").and_then(hex_b256)
+        .ok_or_else(|| RpcError::Malformed(format!("missing hash at height {number}")))
+}
+
+async fn node_block_hash(rpc: &RpcClient, number: u64) -> Result<B256, RpcError> {
     let v = rpc
         .call("eth_getBlockByNumber", json!([format!("0x{number:x}"), false]))
         .await?;
-    if v.is_null() {
-        return Ok(None);
-    }
-    Ok(BlockData::parse(&v).ok())
+    hash_at(&v, number)
 }
 
-async fn node_block_hash(rpc: &RpcClient, number: u64) -> Option<B256> {
-    let v = rpc
-        .call("eth_getBlockByNumber", json!([format!("0x{number:x}"), false]))
-        .await
-        .ok()?;
-    v.get("hash").and_then(hex_b256)
+fn ancestor_heights(stored: u64, head: u64, start: u64, depth: u64) -> impl Iterator<Item = u64> {
+    let highest = stored.min(head);
+    // If the node has regressed below START_BLOCK, the range is empty.
+    (highest.saturating_sub(depth).max(start)..=highest).rev()
 }
 
 /// Returns Some(new_next) when the canonical chain had to move back, None
@@ -236,46 +214,33 @@ async fn node_block_hash(rpc: &RpcClient, number: u64) -> Option<B256> {
 /// snapshot revert) and a deep reorg with one code path: walk down from the
 /// highest stored block the node also has, find the highest hash both agree
 /// on, and orphan every stored block above it.
-async fn resolve_reorg(
+pub(super) async fn resolve_reorg(
     pool: &PgPool,
     rpc: &RpcClient,
     instance_id: i64,
     start_block: u64,
     depth: u64,
+    head: &BlockData,
 ) -> Result<Option<u64>> {
     let Some((stored_head, stored_hash)) = ingest::checkpoint(pool, instance_id, "head").await?
     else {
         return Ok(None);
     };
 
-    // The node's current head decides where the comparison starts.
-    let node_head = match node_block_number(rpc).await {
-        Ok(h) => h,
-        Err(_) => return Ok(None),
-    };
-
-    if node_head == stored_head {
-        if node_block_hash(rpc, stored_head).await == Some(stored_hash) {
-            return Ok(None);
-        }
-    }
-
-    let probe_from = stored_head.min(node_head);
-    let lowest = probe_from.saturating_sub(depth).max(start_block);
-    let mut ancestor: Option<u64> = None;
-    let mut n = probe_from;
-    loop {
-        let stored = ingest::canonical_hash_at(pool, instance_id, n).await?;
-        if let (Some(stored), Some(node)) = (stored, node_block_hash(rpc, n).await) {
-            if stored == node {
-                ancestor = Some(n);
-                break;
+    let node_head = head.number;
+    let mut ancestor = None;
+    for n in ancestor_heights(stored_head, node_head, start_block, depth) {
+        let node_hash = if n == node_head { head.hash } else { node_block_hash(rpc, n).await? };
+        if n == stored_head {
+            // The usual case, even when the node has advanced. Avoid a
+            // rollback transaction and nine derived-table scans on every poll.
+            if stored_hash == node_hash {
+                return Ok(None);
             }
-        }
-        if n == lowest {
+        } else if ingest::canonical_hash_at(pool, instance_id, n).await? == Some(node_hash) {
+            ancestor = Some(n);
             break;
         }
-        n -= 1;
     }
 
     let Some(ancestor) = ancestor else {
@@ -325,7 +290,7 @@ async fn fetch_window(rpc: &RpcClient, window: &[u64]) -> Result<Vec<BlockBundle
         })
         .collect();
     let results = rpc.batch(calls).await;
-    let mut bundles = Vec::new();
+    let mut bundles = Vec::with_capacity(window.len());
     for (i, res) in results.into_iter().enumerate() {
         let value = match res {
             Ok(v) => v,
@@ -342,24 +307,35 @@ async fn fetch_window(rpc: &RpcClient, window: &[u64]) -> Result<Vec<BlockBundle
         let block = BlockData::parse(&value)
             .with_context(|| format!("parsing block {}", window[i]))
             .map_err(|e| RpcError::Malformed(e.to_string()))?;
-        let mut txs: Vec<TxData> = Vec::new();
-        if let Some(items) = value.get("transactions").and_then(|t| t.as_array()) {
-            for item in items {
-                match TxData::parse(item) {
-                    Ok(t) => txs.push(t),
-                    Err(e) => {
-                        return Err(RpcError::Malformed(format!(
-                            "parsing a transaction of block {}: {e}",
-                            block.number
-                        )))
-                    }
-                }
+        if block.number != window[i] {
+            return Err(RpcError::Malformed(format!(
+                "requested block {}, got {}", window[i], block.number
+            )));
+        }
+        let items = value.get("transactions").and_then(Value::as_array)
+            .ok_or_else(|| RpcError::Malformed(format!("block {} has no transactions array", block.number)))?;
+        let mut txs = Vec::with_capacity(items.len());
+        for item in items {
+            let tx = TxData::parse(item).map_err(|e| {
+                RpcError::Malformed(format!("parsing a transaction of block {}: {e}", block.number))
+            })?;
+            if tx.block_hash != block.hash || tx.block_number != block.number {
+                return Err(RpcError::Malformed(format!("transaction does not belong to block {}", block.number)));
             }
+            txs.push(tx);
         }
         let receipts = fetch_receipts(rpc, &block, &txs).await?;
         bundles.push(BlockBundle { block, txs, receipts });
     }
     Ok(bundles)
+}
+
+// A reorg can replace a block between the batch and the receipts request.
+// The same transaction hash can occur in both branches.
+fn receipt_matches(receipt: &Value, tx: &TxData) -> bool {
+    receipt.get("blockHash").and_then(hex_b256) == Some(tx.block_hash)
+        && receipt.get("transactionHash").and_then(hex_b256) == Some(tx.hash)
+        && receipt.get("blockNumber").and_then(hex_u64) == Some(tx.block_number)
 }
 
 async fn fetch_receipts(
@@ -374,17 +350,13 @@ async fn fetch_receipts(
         .call("eth_getBlockReceipts", json!([format!("0x{:x}", block.number)]))
         .await;
     if let Ok(Value::Array(items)) = by_number {
-        let mut out = Vec::new();
-        for item in items {
-            out.push(
-                ReceiptData::parse(&item)
-                    .map_err(|e| RpcError::Malformed(format!("parsing a receipt: {e}")))?,
-            );
+        if items.len() == txs.len() && items.iter().zip(txs).all(|(v, t)| receipt_matches(v, t)) {
+            return items.iter().map(|item| {
+                ReceiptData::parse(item)
+                    .map_err(|e| RpcError::Malformed(format!("parsing a receipt: {e}")))
+            }).collect();
         }
-        if out.len() == txs.len() {
-            return Ok(out);
-        }
-        if out.is_empty() {
+        if items.is_empty() {
             // Nodes that keep only recent receipts answer with an empty array
             // for old blocks. Per-transaction receipts are still served.
             tracing::debug!(
@@ -395,8 +367,8 @@ async fn fetch_receipts(
             tracing::warn!(
                 number = block.number,
                 expected = txs.len(),
-                got = out.len(),
-                "eth_getBlockReceipts returned an unexpected count; falling back to per-tx receipts"
+                got = items.len(),
+                "eth_getBlockReceipts returned an unexpected set; falling back to per-tx receipts"
             );
         }
     }
@@ -411,12 +383,12 @@ async fn fetch_receipts(
         })
         .collect();
     let results = rpc.batch(calls).await;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(txs.len());
     for (t, res) in txs.iter().zip(results) {
         let value = res?;
-        if value.is_null() {
+        if !receipt_matches(&value, t) {
             return Err(RpcError::Malformed(format!(
-                "receipt for transaction 0x{} is missing",
+                "receipt for transaction 0x{} is missing or belongs to a different occurrence",
                 explorer_core::util::hex::encode(t.hash.as_slice())
             )));
         }
@@ -428,103 +400,54 @@ async fn fetch_receipts(
     Ok(out)
 }
 
-/// Recompute the enrichment coverage rows from durable job state. A block with
-/// a pending or failed enrichment is never reported as complete.
-pub async fn refresh_coverage(pool: &PgPool, instance_id: i64) -> Result<()> {
-    let as_of: Option<i64> = sqlx::query_scalar(
-        "SELECT block_number FROM indexer_checkpoints WHERE instance_id=$1 AND name='head'",
-    )
-    .bind(instance_id)
-    .fetch_optional(pool)
-    .await?;
-    let as_of = as_of.unwrap_or(0);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    for kind in ["trace", "token", "metadata"] {
-        // MIN() over an empty set is NULL, so the scalar itself is optional.
-        let frontier: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT MIN(block_number) - 1 FROM index_jobs
-             WHERE instance_id=$1 AND kind=$2 AND status <> 'done'",
-        )
-        .bind(instance_id)
-        .bind(kind)
-        .fetch_optional(pool)
-        .await?;
-        let frontier = frontier.flatten();
-        let pending: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM index_jobs WHERE instance_id=$1 AND kind=$2
-             AND status IN ('pending','running')",
-        )
-        .bind(instance_id)
-        .bind(kind)
-        .fetch_one(pool)
-        .await?;
-        let failed: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM index_jobs WHERE instance_id=$1 AND kind=$2 AND status='failed'",
-        )
-        .bind(instance_id)
-        .bind(kind)
-        .fetch_one(pool)
-        .await?;
-        let complete_through = frontier.unwrap_or(as_of);
-        sqlx::query(
-            "INSERT INTO enrichment_coverage
-               (instance_id, kind, as_of_block, complete_through, pending, failed, supported,
-                updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,'supported',now())
-             ON CONFLICT (instance_id, kind) DO UPDATE SET
-               as_of_block = EXCLUDED.as_of_block,
-               complete_through = EXCLUDED.complete_through,
-               pending = EXCLUDED.pending, failed = EXCLUDED.failed,
-               -- an unsupported capability stays unsupported
-               supported = CASE WHEN enrichment_coverage.supported = 'unsupported'
-                                THEN 'unsupported' ELSE EXCLUDED.supported END,
-               updated_at = now()",
-        )
-        .bind(instance_id)
-        .bind(kind)
-        .bind(as_of)
-        .bind(if kind == "trace" && frontier.is_none() { as_of } else { complete_through })
-        .bind(pending)
-        .bind(failed)
-        .execute(pool)
-        .await?;
+    #[test]
+    fn fetch_window_always_includes_the_next_block() {
+        assert_eq!(fetch_window_end(0, 10, 0), 0);
+        assert_eq!(fetch_window_end(3, 10, 0), 3);
+        assert_eq!(fetch_window_end(4, 10, 2), 5);
+        assert_eq!(fetch_window_end(u64::MAX - 2, u64::MAX, 8), u64::MAX);
     }
 
-    // Totals as an estimate for the dashboard.
-    let counts = sqlx::query(
-        "SELECT
-           (SELECT count(*) FROM blocks WHERE instance_id=$1 AND canonical) AS blocks,
-           (SELECT count(*) FROM transactions WHERE instance_id=$1 AND canonical) AS txs,
-           (SELECT count(*) FROM token_transfers WHERE instance_id=$1 AND canonical) AS transfers,
-           (SELECT count(*) FROM contracts WHERE instance_id=$1 AND creation_block IS NOT NULL) AS contracts,
-           (SELECT count(*) FROM addresses WHERE instance_id=$1) AS addresses,
-           (SELECT count(*) FROM token_contracts WHERE instance_id=$1) AS tokens",
-    )
-    .bind(instance_id)
-    .fetch_one(pool)
-    .await?;
-    sqlx::query(
-        "INSERT INTO aggregate_stats
-           (instance_id, bucket, total_blocks, total_transactions, total_transfers,
-            total_contracts, total_addresses, total_tokens, is_estimate, updated_at)
-         VALUES ($1,'network',$2,$3,$4,$5,$6,$7,true,now())
-         ON CONFLICT (instance_id, bucket) DO UPDATE SET
-           total_blocks = EXCLUDED.total_blocks,
-           total_transactions = EXCLUDED.total_transactions,
-           total_transfers = EXCLUDED.total_transfers,
-           total_contracts = EXCLUDED.total_contracts,
-           total_addresses = EXCLUDED.total_addresses,
-           total_tokens = EXCLUDED.total_tokens,
-           is_estimate = true, updated_at = now()",
-    )
-    .bind(instance_id)
-    .bind(counts.get::<i64, _>("blocks"))
-    .bind(counts.get::<i64, _>("txs"))
-    .bind(counts.get::<i64, _>("transfers"))
-    .bind(counts.get::<i64, _>("contracts"))
-    .bind(counts.get::<i64, _>("addresses"))
-    .bind(counts.get::<i64, _>("tokens"))
-    .execute(pool)
-    .await?;
-    Ok(())
+    #[test]
+    fn ancestor_search_respects_the_indexed_range_and_depth() {
+        assert_eq!(ancestor_heights(10, 3, 5, 64).next(), None);
+        assert_eq!(ancestor_heights(10, 7, 5, 64).collect::<Vec<_>>(), [7, 6, 5]);
+        assert_eq!(ancestor_heights(10, 14, 0, 2).collect::<Vec<_>>(), [10, 9, 8]);
+        assert_eq!(ancestor_heights(0, 0, 0, 64).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn invalid_rpc_data_is_not_evidence_of_a_fork() {
+        let valid = json!({"number":"0x5", "hash":B256::ZERO});
+        assert_eq!(hash_at(&valid, 5).unwrap(), B256::ZERO);
+        assert!(hash_at(&valid, 6).is_err());
+        assert!(hash_at(&json!({"number":"0x5","hash":"bad"}), 5).is_err());
+        assert!(hash_at(&Value::Null, 5).is_err());
+    }
+
+    #[test]
+    fn receipt_must_belong_to_the_same_transaction_occurrence() {
+        let tx = TxData::parse(&json!({
+            "hash": B256::repeat_byte(1),
+            "blockNumber": "0x3",
+            "blockHash": B256::repeat_byte(2),
+            "from": "0x1111111111111111111111111111111111111111"
+        })).unwrap();
+        let mut receipt = json!({
+            "transactionHash": tx.hash,
+            "blockHash": tx.block_hash,
+            "blockNumber": "0x3"
+        });
+        assert!(receipt_matches(&receipt, &tx));
+        receipt["blockHash"] = json!(B256::ZERO);
+        assert!(!receipt_matches(&receipt, &tx));
+        receipt["blockHash"] = json!(tx.block_hash);
+        receipt["transactionHash"] = json!(B256::ZERO);
+        assert!(!receipt_matches(&receipt, &tx));
+        assert!(!receipt_matches(&Value::Null, &tx));
+    }
 }

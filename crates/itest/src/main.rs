@@ -61,6 +61,7 @@ async fn main() -> Result<()> {
     check_idempotency(&pool, &rpc, &mut report).await?;
     let manifest = load_manifest();
     check_trace_commit(&pool, &manifest, &mut report).await?;
+    check_user_operation(&pool, &manifest, &mut report).await?;
     check_token_decimals(&pool, &manifest, &mut report).await?;
     check_range_storage(&pool, &manifest, &mut report).await?;
     check_search(&pool, &manifest, &mut report).await?;
@@ -287,7 +288,7 @@ async fn check_trace_commit(
     };
     let hash = util::parse_b256(tx_hash).unwrap_or(B256::ZERO);
     let rows = sqlx::query(
-        "SELECT path, depth, reverted, frame_success, committed_effect FROM traces
+        "SELECT path, top_level, reverted, frame_success, committed_effect, to_addr, value, input, output FROM traces
          WHERE instance_id=(SELECT id FROM chain_instances WHERE active ORDER BY epoch DESC LIMIT 1)
            AND tx_hash=$1 AND canonical ORDER BY order_index",
     )
@@ -300,18 +301,30 @@ async fn check_trace_commit(
     }
     let mut root_reverted = false;
     let mut child_success_not_committed = false;
+    let mut operands_match = false;
+    let mut expected_input = keccak256(b"ok(uint256)")[..4].to_vec();
+    expected_input.extend_from_slice(&U256::from(5u64).to_be_bytes::<32>());
     for row in &rows {
-        let depth: i32 = row.get("depth");
+        let top_level: bool = row.get("top_level");
         let reverted: bool = row.get("reverted");
         let success: bool = row.get("frame_success");
         let committed: bool = row.get("committed_effect");
-        if depth <= 1 {
+        if top_level {
             root_reverted = reverted;
-        } else if success && !committed {
-            child_success_not_committed = true;
+        } else if row.get::<String,_>("path") == "root/0" {
+            child_success_not_committed = success && !committed;
+            let value: bigdecimal::BigDecimal = row.get("value");
+            operands_match = row.get::<Option<Vec<u8>>,_>("to_addr").as_deref() == Some(contract.as_slice())
+                && util::dec_to_u256(&value)? == U256::ZERO
+                && row.get::<Vec<u8>,_>("input") == expected_input
+                && row.get::<Option<Vec<u8>>,_>("output").is_some_and(|out| out.len() == 32);
         }
     }
-    let _ = contract;
+    if operands_match {
+        report.pass("trace.operands", "self-call to ok(5) has zero value, 36 input bytes and a 32-byte result");
+    } else {
+        report.fail("trace.operands", "incorrect target, value, input or return data for ok(5)");
+    }
     if root_reverted && child_success_not_committed {
         report.pass(
             "trace.commit",
@@ -325,6 +338,40 @@ async fn check_trace_commit(
             ),
         );
     }
+    Ok(())
+}
+
+async fn check_user_operation(
+    pool: &PgPool,
+    manifest: &Option<Value>,
+    report: &mut Report,
+) -> Result<()> {
+    let Some(op) = manifest.as_ref().and_then(|m| m.pointer("/scenarios/erc4337/user_operation"))
+    else {
+        report.fail("erc4337.executed", "missing signed operation in the test manifest");
+        return Ok(());
+    };
+    let hash = op["user_op_hash"].as_str().and_then(util::parse_b256);
+    let bundle = op["bundle_tx"].as_str().and_then(util::parse_b256);
+    let sender = op["sender"].as_str().and_then(util::parse_address);
+    if let (Some(hash), Some(bundle), Some(sender)) = (hash, bundle, sender) {
+        let instance = chain::active_instance(pool).await?.context("no active chain")?;
+        let matches: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM user_operations WHERE instance_id=$1 AND canonical
+             AND user_op_hash=$2 AND bundle_tx=$3 AND sender=$4 AND success",
+        )
+        .bind(instance.id)
+        .bind(hash.as_slice())
+        .bind(bundle.as_slice())
+        .bind(sender.as_slice())
+        .fetch_one(pool)
+        .await?;
+        if op["status"] == "executed" && matches == 1 {
+            report.pass("erc4337.executed", "one successful operation matched its sender, hash and bundle");
+            return Ok(());
+        }
+    }
+    report.fail("erc4337.executed", "signed operation missing, unsuccessful or incorrectly indexed");
     Ok(())
 }
 
@@ -753,18 +800,8 @@ async fn check_reorg(pool: &PgPool, rpc: &RpcClient, report: &mut Report) -> Res
     // canonical. Ganache re-injects a reverted transaction into its pool, so
     // the same hash legitimately appears in both branches.
     let a_block_hash = block_a.as_ref().map(|(h, _)| h.clone());
-    let mut old_tx_canonical = -1i64;
     let mut old_tx_orphaned = -1i64;
     if let (Some(a_hash), Some(tx_hash)) = (&a_block_hash, util::parse_b256(&hash_a)) {
-        old_tx_canonical = sqlx::query_scalar(
-            "SELECT count(*) FROM transactions
-             WHERE instance_id=$1 AND hash=$2 AND block_hash=$3 AND canonical",
-        )
-        .bind(instance.id)
-        .bind(tx_hash.as_slice())
-        .bind(a_hash)
-        .fetch_one(pool)
-        .await?;
         old_tx_orphaned = sqlx::query_scalar(
             "SELECT count(*) FROM transactions
              WHERE instance_id=$1 AND hash=$2 AND block_hash=$3 AND NOT canonical",
@@ -837,7 +874,6 @@ async fn check_reorg(pool: &PgPool, rpc: &RpcClient, report: &mut Report) -> Res
         .await?,
         None => 0,
     };
-    let a_block_hash = a_block_hash.clone();
 
     let ok = new_canonical.is_some()
         && converged

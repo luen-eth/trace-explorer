@@ -1,5 +1,6 @@
 mod backfill;
 mod health;
+mod jobs;
 mod worker_stats;
 mod worker_token;
 mod worker_trace;
@@ -46,11 +47,6 @@ async fn main() -> Result<()> {
         Some(offset) => identity.head_number.saturating_sub(offset),
         None => cfg.start_block.unwrap_or(0),
     };
-    let has_same_genesis = match chain::instance_for_rpc_url(&pool, &cfg.rpc_http_url).await? {
-        Some(inst) => inst.genesis_hash == identity.genesis_hash,
-        None => false,
-    };
-    let start = if has_same_genesis { 0 } else { start_block };
     let instance = chain::ensure_instance(
         &pool,
         &chain::InstanceSpec {
@@ -60,40 +56,26 @@ async fn main() -> Result<()> {
             rpc_url: cfg.rpc_http_url.clone(),
             label: cfg.chain_label.clone(),
             client_version: identity.client_version.clone(),
-            start_block: start,
+            start_block,
             end_block: cfg.end_block,
         },
     )
     .await?;
 
-    chain::set_head(
+    // Apply the same atomic branch and checkpoint recovery before workers
+    // start as we do during a live reorg. An RPC failure leaves both intact.
+    let head = backfill::node_head(&rpc).await?;
+    chain::set_head(&pool, instance.id, head.number, &head.hash, head.timestamp).await?;
+    backfill::resolve_reorg(
         &pool,
+        &rpc,
         instance.id,
-        identity.head_number,
-        &identity.head_hash,
-        explorer_core::util::now_secs() as u64,
+        instance.start_block.max(0) as u64,
+        cfg.reorg_depth,
+        &head,
     )
-    .await?;
-
-    // A reset of the same chain (same genesis, different blocks) invalidates
-    // the stored checkpoint: verify it against the node once at startup.
-    let matches = chain::checkpoint_matches(&pool, &rpc, instance.id).await?;
-    if !matches {
-        tracing::warn!(
-            instance = instance.id,
-            "stored checkpoint does not match the node; indexing from START_BLOCK"
-        );
-        // The existing data belongs to blocks the node no longer has. It is
-        // kept but marked non-canonical so queries do not serve it.
-        sqlx::query("UPDATE blocks SET canonical = false WHERE instance_id=$1 AND canonical")
-            .bind(instance.id)
-            .execute(&pool)
-            .await?;
-        sqlx::query("DELETE FROM indexer_checkpoints WHERE instance_id=$1")
-            .bind(instance.id)
-            .execute(&pool)
-            .await?;
-    }
+    .await
+    .context("checking the stored checkpoint at startup")?;
 
     // Record what the node can really do before indexing anything.
     let caps = if cfg.probe_capabilities {
@@ -135,43 +117,41 @@ async fn main() -> Result<()> {
             && c.variant == "structLogs"
             && c.status == "unsupported"
     });
-    let trace_enabled = cfg.trace_enabled && cfg.probe_capabilities && !trace_unsupported;
-    if !trace_enabled {
-        // No probe was run (or the node said it cannot trace): drop queued
-        // trace jobs so they do not sit in the queue, and say why.
+    let disabled_reason = if !cfg.trace_enabled {
+        Some("trace enrichment is disabled by configuration (TRACE_ENABLED=false)")
+    } else if !cfg.probe_capabilities {
+        Some("capability probing was disabled for this run, so trace enrichment is off")
+    } else if trace_unsupported {
+        Some("the node reported debug_traceTransaction as unavailable")
+    } else {
+        None
+    };
+    let trace_enabled = disabled_reason.is_none();
+    let mut tx = pool.begin().await?;
+    if let Some(reason) = disabled_reason {
+        tracing::warn!(reason, "trace enrichment disabled");
         sqlx::query("DELETE FROM index_jobs WHERE instance_id=$1 AND kind='trace' AND status<>'done'")
             .bind(instance.id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "INSERT INTO enrichment_coverage
-               (instance_id, kind, as_of_block, complete_through, supported, detail)
-             VALUES ($1,'trace',0,0,'unsupported',$2)
-             ON CONFLICT (instance_id, kind) DO UPDATE SET
-               supported = 'unsupported', detail = EXCLUDED.detail, updated_at = now()",
-        )
-        .bind(instance.id)
-        .bind(if cfg.probe_capabilities {
-            "the node reported debug_traceTransaction as unavailable"
-        } else {
-            "capability probing was disabled for this run, so trace enrichment is off"
-        })
-        .execute(&pool)
-        .await?;
     }
-    if cfg.trace_enabled && trace_unsupported {
-        tracing::warn!("debug_traceTransaction is not usable; trace enrichment is disabled");
-        sqlx::query(
-            "INSERT INTO enrichment_coverage
-               (instance_id, kind, as_of_block, complete_through, supported, detail)
-             VALUES ($1,'trace',0,0,'unsupported','debug_traceTransaction is not available')
-             ON CONFLICT (instance_id, kind) DO UPDATE SET
-               supported = 'unsupported', detail = EXCLUDED.detail, updated_at = now()",
-        )
-        .bind(instance.id)
-        .execute(&pool)
-        .await?;
-    }
+    // A previous run may have used different options or a less capable node.
+    sqlx::query(
+        "INSERT INTO enrichment_coverage
+           (instance_id, kind, as_of_block, complete_through, supported, detail)
+         VALUES ($1,'trace',0,0,$2,$3)
+         ON CONFLICT (instance_id, kind) DO UPDATE SET
+           supported = EXCLUDED.supported, detail = EXCLUDED.detail, updated_at = now()",
+    )
+    .bind(instance.id)
+    .bind(if trace_enabled { "supported" } else { "unsupported" })
+    .bind(disabled_reason)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    // A startup rollback or a changed trace setting can leave no new blocks
+    // to ingest. Refresh the counters even on a quiet or completed chain.
+    worker_stats::refresh_coverage(&pool, instance.id).await?;
 
     {
         let pool = pool.clone();
@@ -185,37 +165,39 @@ async fn main() -> Result<()> {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut handles = Vec::new();
+    let (changes, updates) = watch::channel(());
 
     {
+        let changes = changes.clone();
         let cfg = cfg.clone();
         let pool = pool.clone();
         let rpc = rpc.clone();
         let rx = shutdown_rx.clone();
         let instance_id = instance.id;
         handles.push(tokio::spawn(async move {
-            backfill::run(cfg, pool, rpc, instance_id, trace_enabled, rx).await
+            backfill::run(cfg, pool, rpc, instance_id, trace_enabled, changes, rx).await
         }));
     }
     if trace_enabled {
         for worker in 0..cfg.trace_concurrency.max(1) {
-            let cfg = cfg.clone();
+            let changes = changes.clone();
             let pool = pool.clone();
             let rpc = rpc.clone();
             let rx = shutdown_rx.clone();
             let instance_id = instance.id;
             handles.push(tokio::spawn(async move {
-                worker_trace::run(cfg, pool, rpc, instance_id, worker as u32, rx).await
+                worker_trace::run(pool, rpc, instance_id, worker as u32, changes, rx).await
             }));
         }
     }
     for worker in 0..cfg.enrichment_concurrency.max(1) {
-        let cfg = cfg.clone();
+        let changes = changes.clone();
         let pool = pool.clone();
         let rpc = rpc.clone();
         let rx = shutdown_rx.clone();
         let instance_id = instance.id;
         handles.push(tokio::spawn(async move {
-            worker_token::run(cfg, pool, rpc, instance_id, worker as u32, rx).await
+            worker_token::run(pool, rpc, instance_id, worker as u32, changes, rx).await
         }));
     }
     {
@@ -224,7 +206,7 @@ async fn main() -> Result<()> {
         let rx = shutdown_rx.clone();
         let instance_id = instance.id;
         handles.push(tokio::spawn(async move {
-            worker_stats::run(pool, instance_id, cfg.poll_interval, rx).await
+            worker_stats::run(pool, instance_id, cfg.poll_interval, updates, rx).await
         }));
     }
 

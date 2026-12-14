@@ -1,9 +1,7 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256, U256};
 use anyhow::Result;
-use explorer_core::config::Config;
 use explorer_core::db::ingest;
 use explorer_core::rpc::RpcClient;
 use explorer_core::trace::{self, RootContext};
@@ -25,11 +23,11 @@ struct Job {
 }
 
 pub async fn run(
-    cfg: Arc<Config>,
     pool: PgPool,
     rpc: RpcClient,
     instance_id: i64,
     worker: u32,
+    changes: watch::Sender<()>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let worker_name = format!("trace-{worker}");
@@ -40,12 +38,11 @@ pub async fn run(
         }
         match claim(&pool, instance_id, &worker_name).await {
             Ok(Some(job)) => {
-                if let Err(e) =
-                    process(&cfg, &pool, &rpc, instance_id, &job, &worker_name).await
-                {
+                if let Err(e) = process(&pool, &rpc, instance_id, &job).await {
                     tracing::warn!(job = job.id, error = %e, "trace job failed");
                     let _ = fail(&pool, &job, &e.to_string()).await;
                 }
+                changes.send_replace(());
             }
             Ok(None) => {
                 tokio::select! {
@@ -66,33 +63,11 @@ pub async fn run(
 }
 
 async fn claim(pool: &PgPool, instance_id: i64, worker: &str) -> Result<Option<Job>> {
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query(
-        "SELECT id, block_number, block_hash, tx_hash, attempts, max_attempts
-         FROM index_jobs
-         WHERE instance_id=$1 AND kind='trace' AND status='pending' AND available_at <= now()
-         ORDER BY block_number, id
-         LIMIT 1 FOR UPDATE SKIP LOCKED",
-    )
-    .bind(instance_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(row) = row else {
-        tx.commit().await?;
+    let Some(row) = super::jobs::claim(pool, instance_id, worker, "trace").await? else {
         return Ok(None);
     };
-    let id: i64 = row.get("id");
-    sqlx::query(
-        "UPDATE index_jobs SET status='running', locked_by=$2, locked_at=now(), updated_at=now()
-         WHERE id=$1",
-    )
-    .bind(id)
-    .bind(worker)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
     Ok(Some(Job {
-        id,
+        id: row.get("id"),
         block_number: row.get("block_number"),
         block_hash: B256::from_slice(&row.get::<Vec<u8>, _>("block_hash")),
         tx_hash: B256::from_slice(&row.get::<Vec<u8>, _>("tx_hash")),
@@ -103,7 +78,11 @@ async fn claim(pool: &PgPool, instance_id: i64, worker: &str) -> Result<Option<J
 
 async fn fail(pool: &PgPool, job: &Job, error: &str) -> Result<()> {
     let attempts = job.attempts + 1;
-    let status = if attempts >= job.max_attempts { "failed" } else { "pending" };
+    let status = if attempts >= job.max_attempts {
+        "failed"
+    } else {
+        "pending"
+    };
     let delay = 2i64.pow(attempts.min(6) as u32);
     sqlx::query(
         "UPDATE index_jobs SET status=$2, attempts=$3, last_error=$4,
@@ -132,28 +111,25 @@ async fn complete(pool: &PgPool, job_id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn process(
-    _cfg: &Config,
-    pool: &PgPool,
-    rpc: &RpcClient,
-    instance_id: i64,
-    job: &Job,
-    worker: &str,
-) -> Result<()> {
+async fn process(pool: &PgPool, rpc: &RpcClient, instance_id: i64, job: &Job) -> Result<()> {
     // Never attach a trace to a block that is no longer canonical.
     if !ingest::block_is_canonical(pool, instance_id, &job.block_hash).await? {
-        tracing::debug!(job = job.id, "source block is no longer canonical; dropping trace job");
+        tracing::debug!(
+            job = job.id,
+            "source block is no longer canonical; dropping trace job"
+        );
         complete(pool, job.id).await?;
         return Ok(());
     }
 
     let row = sqlx::query(
-        "SELECT raw, status, gas_used, nonce, from_addr, to_addr, value, input
-         FROM transactions WHERE instance_id=$1 AND hash=$2 AND block_hash=$3",
+        "SELECT raw, status, gas_used
+         FROM transactions WHERE instance_id=$1 AND hash=$2 AND block_hash=$3 AND block_number=$4",
     )
     .bind(instance_id)
     .bind(job.tx_hash.as_slice())
     .bind(job.block_hash.as_slice())
+    .bind(job.block_number)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -176,10 +152,8 @@ async fn process(
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
 
-    if trace_value.get("structLogs").is_none() {
-        complete(pool, job.id).await?;
-        tracing::warn!(job = job.id, "trace response had no structLogs; nothing stored");
-        return Ok(());
+    if !trace_value.get("structLogs").is_some_and(Value::is_array) {
+        anyhow::bail!("trace response contained no valid structLogs array");
     }
 
     let steps = trace::step_count(&trace_value);
@@ -196,6 +170,10 @@ async fn process(
         nonce: tx.nonce,
     };
     let mut result = trace::build(&trace_value, &root);
+    drop(trace_value);
+    if result.frames.is_empty() {
+        anyhow::bail!("{}", result.note.as_deref().unwrap_or("missing root frame"));
+    }
     trace::apply_commit_semantics(&mut result.frames);
 
     let mut note = result.note.take();
@@ -209,14 +187,7 @@ async fn process(
     // Persist atomically. The trace rows and the job completion move together.
     let mut txdb = pool.begin().await?;
 
-    let canonical = sqlx::query(
-        "SELECT canonical FROM blocks WHERE instance_id=$1 AND hash=$2",
-    )
-    .bind(instance_id)
-    .bind(job.block_hash.as_slice())
-    .fetch_optional(&mut *txdb)
-    .await?;
-    if !canonical.map(|r| r.get::<bool, _>("canonical")).unwrap_or(false) {
+    if !super::jobs::lock_source(&mut txdb, instance_id, job.block_number, &job.block_hash).await? {
         txdb.rollback().await?;
         complete(pool, job.id).await?;
         return Ok(());
@@ -290,7 +261,9 @@ async fn process(
         }
 
         if matches!(frame.call_type.as_str(), "CREATE" | "CREATE2") {
-            let Some(created) = frame.created_address else { continue };
+            let Some(created) = frame.created_address else {
+                continue;
+            };
             let succeeded = frame.frame_success && frame.committed_effect;
             if succeeded {
                 ingest::upsert_contract_creation(
@@ -343,19 +316,15 @@ async fn process(
     }
 
     sqlx::query(
-        "UPDATE index_jobs SET status='done', last_error=$2, locked_by=$3, updated_at=now()
+        "UPDATE index_jobs SET status='done', last_error=NULL, locked_by=NULL, locked_at=NULL, updated_at=now()
          WHERE id=$1",
     )
     .bind(job.id)
-    .bind(&note)
-    .bind(worker)
     .execute(&mut *txdb)
     .await?;
 
     txdb.commit().await?;
 
-    // Coverage follows durable job state only.
-    let _ = super::backfill::refresh_coverage(pool, instance_id).await;
     Ok(())
 }
 
