@@ -1,72 +1,114 @@
-# EVM Explorer — web frontend
+# Trace Explorer frontend
 
-Next.js (App Router) frontend for the Rust indexer in this repository. Every
-chain value is fetched **server-side** by `lib/api.ts` from `BACKEND_URL`
-(default `http://backend:8080`); the browser only talks to this Next.js server,
-including through the streaming proxy at `app/api/v1/[...path]/route.ts`.
+The [Trace Explorer](../README.md) web app uses the Next.js App Router and
+TypeScript. It reads one chain from the [Rust API](../docs/api.md). The
+browser connects to the Next.js server for pages, live updates and exports.
 
-## Interface
+<p align="center">
+  <img src="../docs/screenshots/dashboard-dark.png" width="70%" alt="Desktop dashboard in dark mode with blocks and transactions side by side">
+  <img src="../docs/screenshots/mobile.png" width="28%" alt="Mobile dashboard with a compact search field, four metrics and the latest blocks">
+</p>
 
-The dashboard uses the configured chain identity. Ethereum mainnet shows
-“Ethereum Explorer” and other networks show “EVM Explorer”. The network menu
-links to indexer status. Press `/` to focus search, or filter results by entity
-type. The theme follows the system until the visitor sets a preference.
+## Run locally
 
-Gas usage, block intervals, transaction counts and base fees come from up to
-24 canonical blocks. The transaction total is marked when estimated. A single
-request-scoped block list feeds both charts and the six most recent blocks.
-Live updates use the existing event stream and status polling. Pause suspends
-both until resumed. Icons, the landscape and Geist fonts are served locally.
-The UI requires no external market data or Higgsfield account.
-
-## Development
+Use Node.js 22 and npm. Start the [test stack](../README.md#explore-sample-transactions)
+from the repository root to get sample data. Then run these commands from
+`web/`.
 
 ```bash
-npm install
-BACKEND_URL=http://localhost:8080 npm run dev     # http://localhost:3000
+npm ci
+BACKEND_URL=http://127.0.0.1:8081 npm run dev
 ```
 
-Without a reachable backend every page still renders: it shows an explicit
-"backend unavailable" state with a retry button. No placeholder chain data is
-ever rendered.
+Open [localhost:3000](http://localhost:3000). The test stack also serves its
+own production frontend on port `3001`. Both interfaces read the same API.
+
+If you started the default Compose stack instead, its frontend already
+occupies port `3000`. Run the development server on a separate port.
 
 ```bash
-npm run lint       # eslint (flat config, next/core-web-vitals + next/typescript)
-npm run typecheck  # tsc --noEmit (strict)
-npm run build      # production build (output: standalone, for the Dockerfile)
-npm run start      # serve the production build
+BACKEND_URL=http://127.0.0.1:8080 npm run dev -- --port 3002
 ```
 
-## End-to-end tests
+`BACKEND_URL` points to the API origin without the `/api/v1` suffix. It
+defaults to `http://backend:8080` inside Compose. A request to the frontend's
+`/health` endpoint returns HTTP 200 while Next.js is running. Check the
+`backend` field for API reachability or request `/health/ready` on the API
+itself to check readiness.
 
-Playwright tests live in `e2e/` and run against a server you start yourself:
+## Navigate the explorer
+
+Press <kbd>/</kbd> to focus search. Choose a category to narrow the results.
+The heading reads **Ethereum Explorer** on chain ID 1 and **EVM Explorer**
+on other networks. The theme follows the system until the visitor chooses
+a preference.
+
+| Route | What to inspect |
+| --- | --- |
+| `/` | Gas usage, latest block, transaction total, base fee and live activity |
+| `/#capabilities` | Data coverage, supported methods, unsupported methods, unknown checks and queued jobs |
+| `/status#node-capabilities` | Each RPC variant, probe time and diagnostic detail |
+| `/blocks/{number-or-hash}` | Header, fees, gas usage and transactions grouped by action |
+| `/txs/{hash}?tab=internal` | Expandable call frames, reverts and rolled-back effects |
+| `/address/{address}?tab=token-transfers` | Indexed transfers involving the address |
+| `/tokens/{address}` | Supply, derived holders, transfers, detection evidence and CSV exports |
+
+![Coverage, the node capability chart and the job queue on a seeded Ganache instance](../docs/screenshots/coverage.png)
+
+The dashboard counts each combination of RPC method and variant as one
+check. Expand a row to see variants grouped under their method. The
+[full status table](../docs/screenshots/status.png) retains individual
+results. A missing RPC reachability field leaves the indicator hidden.
+
+## How data reaches the page
+
+- [Server requests](lib/api.ts) fetch typed API responses. The dashboard
+  shares a request for up to 24 canonical blocks between its sparklines
+  and the list of six recent blocks. The transaction total comes from the
+  status API and carries an estimate label when applicable.
+- [Live updates](components/live-head.tsx) use server-sent events at
+  `/api/v1/events` and poll `/api/v1/status` every ten seconds. Both travel
+  through the [same-origin proxy](app/api/v1). Pausing live updates stops
+  the stream and the polling timer until the visitor resumes.
+- [Formatting](lib/format.ts) and [unit conversions](lib/units.ts) preserve
+  large Wei and token amounts. [Route helpers](lib/routes.ts) build shareable
+  tab URLs and pagination links.
+- [Dashboard components](components/dashboard) and the
+  [trace tree](components/tx/trace-tree.tsx) use the shared
+  [styles](app/styles). The app serves its [artwork](public/assets) and
+  Geist fonts locally.
+
+## Check a change
+
+Run the following from `web/`. The browser checks expect a running app.
+Use the populated test stack on port `3001` for a production build.
 
 ```bash
-E2E_BASE_URL=http://localhost:3000 npm run test:e2e
+npm run lint
+npm run typecheck
+npm run build
+npx playwright install chromium
+E2E_BASE_URL=http://127.0.0.1:3001 npm run test:e2e
+PERF_BASE_URL=http://127.0.0.1:3001 npm run test:perf
 ```
 
-The tests assert real visible structure (table headers, chain id, navigation,
-search) and fail if a page ever prints `undefined` or `NaN`. Tests that need
-live data skip themselves when the backend is unreachable, naming the state they
-saw instead.
+The [browser tests](e2e) cover keyboard search, theme persistence, narrow
+layouts, pause and resume, capability groups and detail pages. Some cases
+require a particular node response or an unavailable backend. The
+[performance checks](../docs/performance.md) measure the dashboard and block list.
 
-## Layout
+## Serve a standalone build
 
-- `lib/types.ts` — the whole HTTP contract, one type per endpoint.
-- `lib/api.ts` — the only module that talks to the backend; returns a typed
-  `ApiResult` and never throws.
-- `lib/format.ts` / `lib/units.ts` — bigint-only amount formatting and hex
-  conversion. Wei and token amounts are never converted through `Number()`.
-- `lib/routes.ts` — link builders, `?tab=` helpers and the cursor trail used by
-  keyset pagination.
-- `components/` — server components by default; the header, search, theme, live
-  head, navigation, time, copy and retry controls use client components.
-- `app/globals.css` — hand-written CSS (no framework), split into
-  `app/styles/*.css` partials imported in order: design tokens and reset, page
-  chrome, layout primitives, tables, explicit states, live/coverage/trace views.
+The [Dockerfile](Dockerfile) packages the server with its static assets.
+To run the same output locally after `npm run build`, copy the assets into
+the standalone directory and point the server at the test API.
 
-## Docker
+```bash
+mkdir -p .next/standalone/public .next/standalone/.next/static
+cp -R public/. .next/standalone/public/
+cp -R .next/static/. .next/standalone/.next/static/
+HOSTNAME=127.0.0.1 PORT=3002 BACKEND_URL=http://127.0.0.1:8081 \
+  node .next/standalone/server.js
+```
 
-`next.config.ts` sets `output: "standalone"`, so the image can run
-`.next/standalone/server.js` with `.next/static` and `public/` copied next to it.
-`BACKEND_URL` is read at request time on the server.
+Choose a free port if another frontend is already using `3002`.
